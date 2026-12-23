@@ -15,7 +15,7 @@ from wxutils import ColorTheme, FlatMenuBar, FlatMessageDialog
 
 from epicsapps.utils import get_configfolder, read_recents_file, write_recents_file
 from epicsapps.areadetector.ad_viewer_controller import ADViewerController
-from epicsapps.areadetector.ad_viewer_model import ADViewerModel
+from epicsapps.areadetector.backend import PVABackend
 from epicsapps.areadetector.ad_viewer_view import ADViewerView
 from epicsapps.areadetector.connect_dialog import PVAConnectDialog
 from epicsapps.areadetector.image_loader_model import ImageLoaderModel
@@ -45,7 +45,7 @@ class _PVAViewerFrame(wx.Frame):
         super().__init__(None, title=title, size=(1200, 800))
         _set_frame_icon(self)
 
-        self._ad_model = ADViewerModel()
+        self._ad_model = PVABackend()
         self._image_loader = ImageLoaderModel()
         self._view = ADViewerView(self)
         self._controller = ADViewerController(

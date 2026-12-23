@@ -13,7 +13,7 @@ import numpy as np
 import wx
 from wxutils import FlatMessageDialog
 
-from epicsapps.areadetector.ad_viewer_model import ADViewerModel, FrameModel, StreamRatesModel
+from epicsapps.areadetector.backend import BackendProtocol, PVABackend, FrameModel, StreamRatesModel
 from epicsapps.areadetector.ad_viewer_view import ADViewerView
 from epicsapps.areadetector.image_loader_model import ImageLoaderModel, _FABIO_SUFFIXES, _PIL_SUFFIXES
 from epicsapps.areadetector.integration_model import HAS_PYFAI, IntegrationModel
@@ -26,7 +26,7 @@ _log = logging.getLogger(__name__)
 class ADViewerController:
     """Bridges the AD Viewer model and view."""
 
-    def __init__(self, ad_model: ADViewerModel, image_loader: ImageLoaderModel, view: ADViewerView) -> None:
+    def __init__(self, ad_model: BackendProtocol, image_loader: ImageLoaderModel, view: ADViewerView) -> None:
         """Initialises the controller, wires up bindings, and starts the PV stream."""
         self._ad_model = ad_model
         self._image_loader = image_loader

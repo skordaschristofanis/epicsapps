@@ -1,6 +1,8 @@
-#!/usr/bin/env python
-"""
-Live areaDetector NTNDArray stream model for the PVA adviewer.
+"""Transport backends for the AD viewer.
+
+BackendProtocol defines the shared interface. PVABackend wraps p4p pvAccess;
+CABackend wraps pyepics Channel Access. Both deliver FrameModel objects via the
+same subscribe/unsubscribe interface so the controller is transport-agnostic.
 """
 
 import logging
@@ -10,7 +12,7 @@ import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from threading import Event, Lock, Thread
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 try:
     import bitshuffle
@@ -22,9 +24,14 @@ import lz4.block
 import numpy as np
 from p4p.client.thread import Context, Subscription, WorkQueue
 
-__all__ = ["ADViewerModel", "FrameModel", "StreamStatsModel", "StreamRatesModel"]
+__all__ = [
+    "BackendProtocol", "FrameModel", "StreamStatsModel", "StreamRatesModel",
+    "FrameCallback", "PVABackend", "CABackend",
+]
 
 _log = logging.getLogger(__name__)
+
+FrameCallback = Callable[["FrameModel"], None]
 
 # Map areaDetector NTNDArray scalar-type code to (numpy dtype name, element size).
 _SCALAR_TYPE_MAP: dict[int, tuple[str, int]] = {
@@ -41,7 +48,11 @@ _SCALAR_TYPE_MAP: dict[int, tuple[str, int]] = {
 }
 
 _FRAME_ID_RESET_THRESHOLD = 1000
-FrameObserver = Callable[["ADViewerModel"], None]
+
+# areaDetector ColorMode enum values
+_COLORMODE_MONO = 0
+_COLORMODE_BAYER = 1
+_COLORMODE_RGB1 = 2
 
 
 @dataclass(frozen=True)
@@ -70,7 +81,7 @@ class FrameModel:
 
 @dataclass
 class StreamStatsModel:
-    """Aggregate stream counters. Mutated under the model's lock."""
+    """Aggregate stream counters. Mutated under the backend's lock."""
 
     frames_received: int = 0
     frames_dropped: int = 0
@@ -83,13 +94,12 @@ class StreamStatsModel:
     last_update_wall_time: float = 0.0
 
     def snapshot(self) -> "StreamStatsModel":
-        """Return a shallow copy safe to read outside the lock."""
         return replace(self)
 
 
 @dataclass
 class StreamRatesModel:
-    """Derived rates computed from two `StreamStatsModel` snapshots."""
+    """Derived rates computed from two StreamStatsModel snapshots."""
 
     fps: float
     drop_rate: float
@@ -121,22 +131,33 @@ class StreamRatesModel:
         )
 
 
-class FrameCallback(Protocol):
-    """Protocol for callbacks that receive a new decoded detector frame."""
+@runtime_checkable
+class BackendProtocol(Protocol):
+    """Structural interface shared by PVABackend and CABackend."""
 
-    def __call__(self, frame: FrameModel) -> None: ...
+    @property
+    def is_subscribed(self) -> bool: ...
+
+    @property
+    def stats(self) -> StreamStatsModel: ...
+
+    @property
+    def frame(self) -> "FrameModel | None": ...
+
+    def subscribe(self, identifier: str, frame_callback: FrameCallback) -> None: ...
+
+    def unsubscribe(self) -> None: ...
+
+    def shutdown(self) -> None: ...
 
 
-class _LatestSlot:
-    """One-element mailbox. New puts overwrite (and report) the prior value."""
-
+class LatestSlot:
     def __init__(self) -> None:
         self._lock = Lock()
         self._value: object | None = None
         self._has_value = Event()
 
     def put(self, value: object) -> bool:
-        """Store *value*. Returns True if a prior value was overwritten."""
         with self._lock:
             overwritten = self._value is not None
             self._value = value
@@ -144,7 +165,6 @@ class _LatestSlot:
         return overwritten
 
     def take(self, timeout: float | None = None) -> object | None:
-        """Block until a value is available, then return and clear it."""
         if not self._has_value.wait(timeout=timeout):
             return None
         with self._lock:
@@ -154,7 +174,6 @@ class _LatestSlot:
         return value
 
     def wake(self) -> None:
-        """Unblock any waiting consumers (used on shutdown)."""
         self._has_value.set()
 
 
@@ -165,7 +184,6 @@ def _decompress_payload(
     compressed_size: int,
     uncompressed_size: int,
 ) -> np.ndarray:
-    """Decompress a compressed NTNDArray payload into a 1-D numpy array."""
     dtype, elem_size = _SCALAR_TYPE_MAP.get(scalar_type, ("uint8", 1))
     chunk = compressed_bytes[:compressed_size]
 
@@ -203,8 +221,14 @@ def _decompress_payload(
     raise RuntimeError(f"Unsupported codec: {codec_name!r}")
 
 
-class ADViewerModel:
-    """Live areaDetector NTNDArray stream model."""
+FrameObserver = Callable[["PVABackend"], None]
+
+
+class PVABackend:
+    """pvAccess backend: subscribes to a PVA NTNDArray image channel via p4p.
+
+    identifier passed to subscribe is the full PVA channel name, e.g. 13IDD:Pva1:Image.
+    """
 
     def __init__(
         self,
@@ -224,7 +248,7 @@ class ADViewerModel:
         self._monitor_thread: Thread | None = None
         self._decoder_threads: list[Thread] = []
 
-        self._slot = _LatestSlot()
+        self._slot = LatestSlot()
         self._stop_event = Event()
 
         self._lock = Lock()
@@ -237,42 +261,35 @@ class ADViewerModel:
 
     @property
     def pv_name(self) -> str:
-        """The PV name of the active subscription (empty if not subscribed)."""
         with self._lock:
             return self._pv_name
 
     @property
     def is_subscribed(self) -> bool:
-        """Whether a live monitor subscription is currently active."""
         with self._lock:
             return self._subscription is not None
 
     @property
     def frame(self) -> FrameModel | None:
-        """The most recently accepted frame, or None if none have arrived."""
         with self._lock:
             return self._frame
 
     @property
     def stats(self) -> StreamStatsModel:
-        """A consistent snapshot of the current stream counters."""
         with self._lock:
             return self._stats.snapshot()
 
     @property
     def last_roi_max_intensity(self) -> float | None:
-        """The most recent ROI/integration max intensity, or None if unavailable."""
         with self._lock:
             return self._last_roi_max_intensity
 
     @property
     def has_roi(self) -> bool:
-        """Whether an ROI is currently drawn on the image canvas."""
         with self._lock:
             return self._has_roi
 
     def set_last_roi_max_intensity(self, value: float | None) -> None:
-        """Publish a new ROI/integration max intensity (callable from any thread)."""
         with self._lock:
             self._last_roi_max_intensity = value
             self._has_roi = True
@@ -284,7 +301,6 @@ class ADViewerModel:
                 pass
 
     def clear_last_roi_max_intensity(self) -> None:
-        """Reset the ROI max snapshot to None (e.g. when ROI is cleared)."""
         with self._lock:
             self._last_roi_max_intensity = None
             self._has_roi = False
@@ -296,29 +312,24 @@ class ADViewerModel:
                 pass
 
     def add_max_intensity_observer(self, callback: Callable[[float | None], None]) -> None:
-        """Register *callback* to be invoked whenever the ROI max changes."""
         with self._lock:
             self._max_intensity_observers.append(callback)
 
     def remove_max_intensity_observer(self, callback: Callable[[float | None], None]) -> None:
-        """Unregister a previously added max-intensity observer."""
         with self._lock:
             if callback in self._max_intensity_observers:
                 self._max_intensity_observers.remove(callback)
 
     def add_observer(self, callback: FrameObserver) -> None:
-        """Register a callback fired after each successfully stored frame."""
         with self._lock:
             self._observers.append(callback)
 
     def remove_observer(self, callback: FrameObserver) -> None:
-        """Unregister a previously added observer callback."""
         with self._lock:
             if callback in self._observers:
                 self._observers.remove(callback)
 
     def subscribe(self, pv_name: str, frame_callback: FrameCallback) -> None:
-        """Start monitoring *pv_name* and deliver `FrameModel`s to *frame_callback*."""
         self.unsubscribe()
         with self._lock:
             self._pv_name = pv_name
@@ -335,11 +346,14 @@ class ADViewerModel:
             )
             self._monitor_thread.start()
 
-            self._decoder_threads = [Thread(target=self._decoder_loop, name=f"ADViewerDecoder[{pv_name}]-{i}", daemon=True) for i in range(self.num_decoder_threads)]
+            self._decoder_threads = [
+                Thread(target=self._decoder_loop, name=f"ADViewerDecoder[{pv_name}]-{i}", daemon=True)
+                for i in range(self.num_decoder_threads)
+            ]
             for t in self._decoder_threads:
                 t.start()
 
-            _log.info("AD viewer subscribing to %s via p4p monitor (decoders=%d)", pv_name, self.num_decoder_threads)
+            _log.info(f"PVABackend subscribing to {pv_name} (decoders={self.num_decoder_threads})")
             self._subscription = self._context.monitor(
                 pv_name,
                 self._on_update,
@@ -349,7 +363,6 @@ class ADViewerModel:
             )
 
     def unsubscribe(self) -> None:
-        """Tear down the active subscription (if any) and stop all worker threads."""
         with self._lock:
             subscription = self._subscription
             work_queue = self._work_queue
@@ -385,7 +398,6 @@ class ADViewerModel:
             t.join(timeout=self.join_timeout)
 
     def shutdown(self) -> None:
-        """Fully release PVA resources. Call on application exit."""
         self.unsubscribe()
         try:
             self._context.close()
@@ -405,7 +417,6 @@ class ADViewerModel:
             self._stats.subscription_errors += 1
 
     def _store_frame(self, frame: FrameModel) -> None:
-        """Store *frame* if it is newer than what we already have, then notify."""
         with self._lock:
             stats = self._stats
             is_reset = stats.last_unique_id >= 0 and frame.unique_id < stats.last_unique_id - _FRAME_ID_RESET_THRESHOLD
@@ -432,7 +443,6 @@ class ADViewerModel:
             callback = self._frame_callback
             observers = list(self._observers)
 
-        # Fire callback + observers outside the lock so user code can call back into us.
         if callback is not None:
             try:
                 callback(frame)
@@ -445,16 +455,14 @@ class ADViewerModel:
                 _log.exception("Observer raised")
 
     def _on_update(self, value: object) -> None:
-        """p4p monitor callback (runs on the WorkQueue thread). Hand the latest value off to the decoder pool."""
         if isinstance(value, Exception):
             self._record_subscription_error()
-            _log.debug("PVA subscription error on %s: %r", self._pv_name, value)
+            _log.debug(f"PVA subscription error on {self._pv_name}: {value!r}")
             return
         if self._slot.put(value):
             self._record_input_drop()
 
     def _decoder_loop(self) -> None:
-        """Worker loop: pull the latest pending value, decode, store & notify."""
         while not self._stop_event.is_set():
             value = self._slot.take(timeout=0.5)
             if self._stop_event.is_set():
@@ -466,7 +474,6 @@ class ADViewerModel:
                 self._store_frame(frame)
 
     def _decode_value(self, value: object) -> FrameModel | None:
-        """Build a `FrameModel` from a raw PVA Value, or None on decode error."""
         if value["value"] is None:
             return None
         decode_start = time.perf_counter()
@@ -474,7 +481,7 @@ class ADViewerModel:
             image, codec_name, compressed_size, uncompressed_size = self._decode_image(value)
         except Exception:
             self._record_decode_error()
-            _log.exception("Error decoding NTNDArray frame on %s", self._pv_name)
+            _log.exception(f"Error decoding NTNDArray frame on {self._pv_name}")
             return None
         decode_time_ms = (time.perf_counter() - decode_start) * 1000.0
 
@@ -502,8 +509,6 @@ class ADViewerModel:
 
     @staticmethod
     def _decode_image(value: object) -> tuple[np.ndarray, str, int, int]:
-        """Decode an NTNDArray Value into a numpy image plus codec / size metadata."""
-
         raw = value["value"]
         if raw is None:
             raise RuntimeError("NTNDArray has no value")
@@ -554,7 +559,6 @@ class ADViewerModel:
 
     @staticmethod
     def _extract_attributes(value: object) -> dict[str, object]:
-        """Pull areaDetector NDAttributes out of the NTNDArray into a dict."""
         try:
             ad_attributes = value.get("attribute")
         except Exception:
@@ -568,3 +572,190 @@ class ADViewerModel:
             except Exception:
                 continue
         return attributes
+
+
+class CABackend:
+    """Channel Access backend: triggers on ArrayCounter_RBV, fetches ArrayData.
+
+    identifier passed to subscribe is the detector PV prefix, e.g. 13IDD_PG3:. 
+    Camera PVs are built as {prefix}{cam_suffix}* and image PVs as {prefix}{image_suffix}*.
+    """
+
+    def __init__(
+        self,
+        cam_suffix: str = "cam1:",
+        image_suffix: str = "image1:",
+    ) -> None:
+        self.cam_suffix = cam_suffix
+        self.image_suffix = image_suffix
+
+        self._lock = Lock()
+        self._frame_callback: FrameCallback | None = None
+        self._pvs: dict = {}
+        self._counter_cb_index: int | None = None
+        self._acquire_pv = None
+        self._filesaver_prefix: str | None = None
+        self._stats = StreamStatsModel()
+        self._frame: FrameModel | None = None
+
+    @property
+    def is_subscribed(self) -> bool:
+        with self._lock:
+            return bool(self._pvs)
+
+    @property
+    def frame(self) -> FrameModel | None:
+        with self._lock:
+            return self._frame
+
+    @property
+    def stats(self) -> StreamStatsModel:
+        with self._lock:
+            return self._stats.snapshot()
+
+    def subscribe(self, prefix: str, frame_callback: FrameCallback) -> None:
+        self.unsubscribe()
+        import epics
+
+        cam = prefix + self.cam_suffix
+        image = prefix + self.image_suffix
+
+        pvs = {
+            "counter":   epics.get_pv(f"{cam}ArrayCounter_RBV"),
+            "data":      epics.get_pv(f"{image}ArrayData"),
+            "size0":     epics.get_pv(f"{image}ArraySize0_RBV"),
+            "size1":     epics.get_pv(f"{image}ArraySize1_RBV"),
+            "colormode": epics.get_pv(f"{cam}ColorMode_RBV"),
+        }
+        acquire_pv = epics.get_pv(f"{cam}Acquire")
+
+        idx = pvs["counter"].add_callback(self._on_counter_changed)
+        with self._lock:
+            self._frame_callback = frame_callback
+            self._stats = StreamStatsModel()
+            self._frame = None
+            self._pvs = pvs
+            self._acquire_pv = acquire_pv
+            self._counter_cb_index = idx
+
+        _log.info(f"CABackend: subscribed to {prefix} (cam={cam}, image={image})")
+
+    def unsubscribe(self) -> None:
+        with self._lock:
+            pvs = self._pvs
+            idx = self._counter_cb_index
+            self._pvs = {}
+            self._counter_cb_index = None
+            self._frame_callback = None
+            self._acquire_pv = None
+
+        if "counter" in pvs and idx is not None:
+            try:
+                pvs["counter"].remove_callback(idx)
+            except Exception:
+                _log.exception("CABackend: error removing counter callback")
+
+    def shutdown(self) -> None:
+        self.unsubscribe()
+
+    def start_acquire(self) -> None:
+        self._caput_acquire(1)
+
+    def stop_acquire(self) -> None:
+        self._caput_acquire(0)
+
+    def start_free_run(self, acquire_time: float = 0.5) -> None:
+        import epics
+        with self._lock:
+            pv = self._acquire_pv
+        if pv is None:
+            return
+        prefix = pv.pvname.replace(self.cam_suffix + "Acquire", "")
+        cam = prefix + self.cam_suffix
+        try:
+            epics.caput(f"{cam}AcquireTime", acquire_time)
+            epics.caput(f"{cam}AcquirePeriod", acquire_time)
+            epics.caput(f"{cam}NumImages", int(3 * 86400 / max(acquire_time, 0.001)))
+            pv.put(1)
+        except Exception:
+            _log.exception("CABackend: error starting free-run")
+
+    def configure_filesaver(self, prefix: str, fsaver_suffix: str = "TIFF1:") -> None:
+        import epics
+        fsaver = prefix + fsaver_suffix
+        self._filesaver_prefix = fsaver
+        try:
+            epics.caput(f"{fsaver}EnableCallbacks", 1)
+            epics.caput(f"{fsaver}AutoSave", 0)
+            epics.caput(f"{fsaver}AutoIncrement", 0)
+            epics.caput(f"{fsaver}FileWriteMode", 0)
+            _log.info(f"CABackend: filesaver configured at {fsaver}")
+        except Exception:
+            _log.exception(f"CABackend: error configuring filesaver at {fsaver}")
+
+    def save_file(self) -> None:
+        import epics
+        if self._filesaver_prefix is None:
+            _log.warning("CABackend.save_file: no filesaver configured")
+            return
+        try:
+            epics.caput(f"{self._filesaver_prefix}WriteFile", 1)
+        except Exception:
+            _log.exception("CABackend: error triggering file save")
+
+    def _caput_acquire(self, value: int) -> None:
+        with self._lock:
+            pv = self._acquire_pv
+        if pv is not None:
+            try:
+                pv.put(value)
+            except Exception:
+                _log.exception(f"CABackend: error setting Acquire={value}")
+
+    def _on_counter_changed(self, **kwargs) -> None:
+        with self._lock:
+            if not self._pvs or self._frame_callback is None:
+                return
+            pvs = self._pvs
+            callback = self._frame_callback
+
+        try:
+            t0 = time.perf_counter()
+            data = pvs["data"].get(timeout=0.5)
+            if data is None:
+                return
+            w = int(pvs["size0"].get() or 0)
+            h = int(pvs["size1"].get() or 0)
+            if w <= 0 or h <= 0:
+                return
+            colormode = pvs["colormode"].get()
+            if colormode == _COLORMODE_RGB1:
+                image = data[:h * w * 3].reshape(h, w, 3)
+            else:
+                image = data[:h * w].reshape(h, w)
+
+            decode_ms = (time.perf_counter() - t0) * 1000.0
+            unique_id = int(kwargs.get("value", 0))
+            nbytes = int(image.nbytes)
+            now = time.time()
+
+            frame = FrameModel(
+                image=image,
+                timestamp=now,
+                unique_id=unique_id,
+                codec_name="",
+                compressed_bytes=nbytes,
+                uncompressed_bytes=nbytes,
+                decode_time_ms=decode_ms,
+                attributes={},
+            )
+            with self._lock:
+                self._frame = frame
+                self._stats.frames_received += 1
+                self._stats.uncompressed_bytes_total += nbytes
+                self._stats.last_unique_id = unique_id
+                self._stats.last_update_wall_time = now
+            callback(frame)
+
+        except Exception:
+            _log.exception("CABackend: error building frame from counter callback")
