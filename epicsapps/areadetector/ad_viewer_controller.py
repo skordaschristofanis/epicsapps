@@ -13,7 +13,7 @@ import numpy as np
 import wx
 from wxutils import FlatMessageDialog
 
-from epicsapps.areadetector.backend import BackendProtocol, PVABackend, FrameModel, StreamRatesModel
+from epicsapps.areadetector.backend import BackendProtocol, PVABackend, CABackend, FrameCallback, FrameModel, StreamRatesModel
 from epicsapps.areadetector.ad_viewer_view import ADViewerView
 from epicsapps.areadetector.image_loader_model import ImageLoaderModel, _FABIO_SUFFIXES, _PIL_SUFFIXES
 from epicsapps.areadetector.integration_model import HAS_PYFAI, IntegrationModel
@@ -26,9 +26,9 @@ _log = logging.getLogger(__name__)
 class ADViewerController:
     """Bridges the AD Viewer model and view."""
 
-    def __init__(self, ad_model: BackendProtocol, image_loader: ImageLoaderModel, view: ADViewerView) -> None:
-        """Initialises the controller, wires up bindings, and starts the PV stream."""
-        self._ad_model = ad_model
+    def __init__(self, backend: BackendProtocol, image_loader: ImageLoaderModel, view: ADViewerView) -> None:
+        """Initialises the controller, wires up bindings, and starts the stream."""
+        self._backend: BackendProtocol = backend
         self._image_loader = image_loader
         self._view = view
         self._pending_frame: np.ndarray | None = None
@@ -43,6 +43,11 @@ class ADViewerController:
         self._compute_lock = RLock()
         self._pending_compute_args: "tuple | None" = None
         self._compute_active: bool = False
+
+        self._switch_gen: int = 0
+        self._rot90: int = 0
+        self._flip_ud: bool = False
+        self._flip_lr: bool = False
 
         # Stored data for toggling inspect mode without re-integrating
         self._last_xs: np.ndarray | None = None
@@ -76,10 +81,14 @@ class ADViewerController:
         self._stats_timer.Bind(wx.EVT_TIMER, self._on_stats_tick)
         self._stats_timer.Start(1000)
 
+        self._view.bind_rotation_changed(self._on_rotation_changed)
+        self._view.bind_acquire_start(self.start_acquire)
+        self._view.bind_acquire_stop(self.stop_acquire)
+
     def _on_stats_tick(self, _event=None) -> None:
         now = time.monotonic()
-        curr = self._ad_model.stats
-        if self._stats_prev is None or not self._ad_model.is_subscribed:
+        curr = self._backend.stats
+        if self._stats_prev is None or not self._backend.is_subscribed:
             self._stats_prev = curr
             self._stats_prev_time = now
             self._view.set_fps(None)
@@ -90,25 +99,90 @@ class ADViewerController:
         self._stats_prev_time = now
         self._view.set_fps(rates.fps if rates.fps > 0 else None)
 
-    def subscribe(self, pv_name: str) -> None:
-        """Subscribe to a PVA channel and start delivering frames to the view."""
-        if not pv_name:
+    def subscribe(self, identifier: str) -> None:
+        """Subscribe and start delivering frames to the view."""
+        if not identifier:
             self._view.set_status_overlay("No PV configured")
-            _log.warning("subscribe() called with empty PV name")
+            _log.warning("subscribe() called with empty identifier")
             return
-        _log.info(f"Subscribing to PV: {pv_name}")
+        _log.info(f"Subscribing to: {identifier}")
         self._view.set_status_overlay("")
-        self._ad_model.subscribe(pv_name=pv_name, frame_callback=self._on_new_frame)
+        self._backend.subscribe(identifier, self._make_guarded_callback())
 
     def unsubscribe(self) -> None:
-        """Tear down the active PVA subscription."""
-        self._ad_model.unsubscribe()
+        """Tear down the active subscription."""
+        self._backend.unsubscribe()
 
     def shutdown(self) -> None:
-        """Release all PVA resources. Call on application exit."""
+        """Release all resources. Call on application exit."""
         self._stats_timer.Stop()
         self._compute_pool.shutdown(wait=False)
-        self._ad_model.shutdown()
+        self._backend.shutdown()
+
+    def set_transforms(self, rot90: int = 0, flip_ud: bool = False, flip_lr: bool = False) -> None:
+        self._rot90 = rot90 % 360 // 90
+        self._flip_ud = flip_ud
+        self._flip_lr = flip_lr
+
+    def _apply_transforms(self, frame: np.ndarray) -> np.ndarray:
+        if not (self._rot90 or self._flip_ud or self._flip_lr):
+            return frame
+        if self._rot90:
+            frame = np.rot90(frame, k=self._rot90)
+        if self._flip_ud:
+            frame = np.flipud(frame)
+        if self._flip_lr:
+            frame = np.fliplr(frame)
+        return np.ascontiguousarray(frame)
+
+    def _make_guarded_callback(self) -> FrameCallback:
+        """Drops frames from superseded backends after switch_backend."""
+        import weakref
+        gen = self._switch_gen
+        ref = weakref.ref(self)
+
+        def _guarded(frame: FrameModel, _gen: int = gen) -> None:
+            ctrl = ref()
+            if ctrl is not None and _gen == ctrl._switch_gen:
+                ctrl._on_new_frame(frame)
+
+        return _guarded
+
+    def switch_backend(self, mode: str, identifier: str) -> None:
+        """Swap transport live. mode is 'pva' or 'ca'. identifier is PV name (PVA) or detector prefix (CA)."""
+        self._switch_gen += 1
+        self._backend.unsubscribe()
+        if mode == "ca":
+            self._backend = CABackend()
+        else:
+            self._backend = PVABackend()
+        self._stats_prev = None
+        self._backend.subscribe(identifier, self._make_guarded_callback())
+        _log.info(f"ADViewerController: switched to {mode.upper()}, identifier={identifier}")
+
+    def start_acquire(self) -> None:
+        if hasattr(self._backend, "start_acquire"):
+            self._backend.start_acquire()
+
+    def stop_acquire(self) -> None:
+        if hasattr(self._backend, "stop_acquire"):
+            self._backend.stop_acquire()
+
+    def start_free_run(self, acquire_time: float = 0.5) -> None:
+        if hasattr(self._backend, "start_free_run"):
+            self._backend.start_free_run(acquire_time)
+
+    def save_to_detector(self) -> None:
+        if hasattr(self._backend, "save_file"):
+            self._backend.save_file()
+
+    def set_thumbnail_callback(self, callback: "Callable[[FrameModel], None]", every_n: int = 10) -> None:
+        self._thumb_callback = callback
+        self._thumb_every_n = every_n
+        self._thumb_counter = 0
+
+    def _on_rotation_changed(self, rot: int, flip_ud: bool, flip_lr: bool) -> None:
+        self.set_transforms(rot90=rot, flip_ud=flip_ud, flip_lr=flip_lr)
 
     def _on_new_frame(self, frame: FrameModel) -> None:
         """Deliver a detector frame to the view on the GUI thread, dropping frames if busy."""
@@ -129,7 +203,12 @@ class ADViewerController:
                 _log.warning("_on_new_frame_gui called but frame is None")
                 return
             _log.info(f"Displaying frame on GUI thread, shape={frame.shape}, dtype={frame.dtype}")
+            frame = self._apply_transforms(frame)
             self._view.update_frame(frame)
+            if hasattr(self, "_thumb_callback") and self._thumb_callback is not None:
+                self._thumb_counter = (self._thumb_counter + 1) % self._thumb_every_n
+                if self._thumb_counter == 0:
+                    self._thumb_callback(frame)
             current_frame = self._view.current_frame
             if current_frame is None:
                 return

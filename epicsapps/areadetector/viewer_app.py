@@ -49,7 +49,7 @@ class _PVAViewerFrame(wx.Frame):
         self._image_loader = ImageLoaderModel()
         self._view = ADViewerView(self)
         self._controller = ADViewerController(
-            ad_model=self._ad_model,
+            backend=self._ad_model,
             image_loader=self._image_loader,
             view=self._view,
         )
