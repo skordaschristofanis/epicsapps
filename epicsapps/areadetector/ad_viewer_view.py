@@ -632,10 +632,6 @@ class ADViewerView(wx.Panel):
             on_hist_norm_changed=self._on_histogram_norm_changed,
             percentile_level=self._percentile_level,
             on_percentile_level_changed=self._apply_percentile_level,
-            rotation=self._current_rotation,
-            flip_ud=self._current_flip_ud,
-            flip_lr=self._current_flip_lr,
-            on_rotation_changed=self._apply_rotation,
         )
         btn_sz = self._settings_btn.GetSize()
         popup_w, _ = popup.GetSize()

@@ -44,10 +44,6 @@ class ImageSettingsPopup(wx.Frame):
         on_hist_norm_changed: "Callable[[str], None] | None" = None,
         percentile_level: "float | None" = None,
         on_percentile_level_changed: "Callable[[float | None], None] | None" = None,
-        rotation: int = 0,
-        flip_ud: bool = False,
-        flip_lr: bool = False,
-        on_rotation_changed: "Callable[[int, bool, bool], None] | None" = None,
     ) -> None:
         super().__init__(
             parent,
@@ -63,7 +59,6 @@ class ImageSettingsPopup(wx.Frame):
         self._on_pixel_size_changed = on_pixel_size_changed
         self._on_hist_norm_changed = on_hist_norm_changed
         self._on_percentile_level_changed = on_percentile_level_changed
-        self._on_rotation_changed = on_rotation_changed
 
         self.SetBackgroundColour(get_theme().bright_black)
 
@@ -75,7 +70,6 @@ class ImageSettingsPopup(wx.Frame):
             panel, sizer,
             colormap, auto_scale, filter_gaps, contrast_min, contrast_max,
             bin_method, mask_above, mask_below, pixel_size, hist_norm, percentile_level,
-            rotation, flip_ud, flip_lr,
         )
 
         sizer.AddSpacer(10)
@@ -125,15 +119,11 @@ class ImageSettingsPopup(wx.Frame):
         pixel_size: "float | None",
         hist_norm: str,
         percentile_level: "float | None" = None,
-        rotation: int = 0,
-        flip_ud: bool = False,
-        flip_lr: bool = False,
     ) -> None:
         self._build_display(parent, sizer, colormap, bin_method, hist_norm, first=True)
         self._build_range(parent, sizer, auto_scale, filter_gaps, contrast_min, contrast_max, percentile_level)
         self._build_mask(parent, sizer, mask_above, mask_below)
         self._build_detector(parent, sizer, pixel_size)
-        self._build_transform(parent, sizer, rotation, flip_ud, flip_lr)
         self._build_actions(parent, sizer)
 
     def _build_display(
@@ -265,36 +255,6 @@ class ImageSettingsPopup(wx.Frame):
         self._pixel_size_ctrl.Bind(wx.EVT_KILL_FOCUS, lambda _: self._evt_pixel_size())
         pixel_row.Add(self._pixel_size_ctrl, 1, wx.EXPAND)
         sizer.Add(pixel_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _ROW_PAD)
-
-    def _build_transform(self, parent, sizer, rotation: int, flip_ud: bool, flip_lr: bool) -> None:
-        self._section_header(parent, sizer, "TRANSFORM")
-
-        _rot_labels = ["None", "90 deg", "180 deg", "270 deg"]
-        _rot_values = [0, 90, 180, 270]
-
-        rot_row = wx.BoxSizer(wx.HORIZONTAL)
-        rot_row.Add(self._lbl(parent, "Rotation"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-        self._rot_choice = FlatCombo(parent, choices=_rot_labels)
-        cur = rotation if rotation in _rot_values else 0
-        self._rot_choice.SetSelection(_rot_values.index(cur))
-        self._rot_choice.Bind(wx.EVT_CHOICE, lambda _: self._evt_rotation())
-        rot_row.Add(self._rot_choice, 1, wx.EXPAND)
-        sizer.Add(rot_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _ROW_PAD)
-
-        self._flip_ud_cb = FlatCheckBox(parent, label="Flip up/down", value=flip_ud)
-        self._flip_ud_cb.SetAction(lambda _: self._evt_rotation())
-        sizer.Add(self._flip_ud_cb, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _ROW_PAD)
-
-        self._flip_lr_cb = FlatCheckBox(parent, label="Flip left/right", value=flip_lr)
-        self._flip_lr_cb.SetAction(lambda _: self._evt_rotation())
-        sizer.Add(self._flip_lr_cb, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _ROW_PAD)
-
-    def _evt_rotation(self) -> None:
-        if self._on_rotation_changed is None:
-            return
-        _rot_values = [0, 90, 180, 270]
-        rot = _rot_values[self._rot_choice.GetSelection()]
-        self._on_rotation_changed(rot, self._flip_ud_cb.GetValue(), self._flip_lr_cb.GetValue())
 
     def _build_actions(self, parent, sizer) -> None:
         reset_btn = FlatButton(parent, label="Reset View", font=AppTheme.btn_font())
