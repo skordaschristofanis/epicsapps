@@ -15,14 +15,15 @@ from wxutils import ColorTheme, FlatMenuBar, FlatMessageDialog
 
 from epicsapps.utils import get_configfolder, read_recents_file, write_recents_file
 from epicsapps.areadetector.ad_viewer_controller import ADViewerController
-from epicsapps.areadetector.backend import PVABackend
+from epicsapps.areadetector.ad_config import ADConfig, CONFFILE as AD_CONFFILE
+from epicsapps.areadetector.backend import PVABackend, CABackend
 from epicsapps.areadetector.ad_viewer_view import ADViewerView
-from epicsapps.areadetector.connect_dialog import PVAConnectDialog
+from epicsapps.areadetector.connect_dialog import ConnectResponse, PVAConnectDialog
 from epicsapps.areadetector.image_loader_model import ImageLoaderModel
-from epicsapps.areadetector.pva_config import PVAConfig, CONFFILE, RECENT_PREFIXES_FILE, RECENT_CONFIGS_FILE
+from epicsapps.areadetector.pva_config import PVAConfig, RECENT_PREFIXES_FILE, RECENT_CONFIGS_FILE
 from epicsapps.areadetector.theme import AppTheme
 
-__all__ = ["PVAViewerApp"]
+__all__ = ["AreaDetectorFrame", "AreaDetectorApp", "run_adviewer"]
 
 _log = logging.getLogger(__name__)
 
@@ -36,20 +37,42 @@ def _build_pva_pv(prefix: str, pva_suffix: str = _DEFAULT_PVA_SUFFIX) -> str:
     return prefix + pva_suffix
 
 
-class _PVAViewerFrame(wx.Frame):
+class AreaDetectorFrame(wx.Frame):
     """Top-level frame that hosts the ADViewerView panel."""
 
-    def __init__(self, pv_name: str = "", config: "PVAConfig | None" = None) -> None:
+    def __init__(
+        self,
+        pv_name: str = "",
+        config: "ADConfig | PVAConfig | None" = None,
+        protocol: str = "pva",
+        prefix: str = "",
+    ) -> None:
         cfg = config.config if config is not None else {}
-        title = cfg.get("title") or "PVA Viewer"
-        super().__init__(None, title=title, size=(1200, 800))
+        title = cfg.get("title") or "AD Viewer"
+        super().__init__(None, title=title, size=(1200, 800),
+                         style=wx.DEFAULT_FRAME_STYLE | wx.CLIP_CHILDREN)
         _set_frame_icon(self)
 
-        self._ad_model = PVABackend()
+        self._current_protocol: str = protocol
+        self._current_prefix: str = prefix
+        self._pva_suffix: str = cfg.get("pva_suffix") or _DEFAULT_PVA_SUFFIX
+        self._current_identifier: str = pv_name
+        self._free_run_time: float = float(cfg.get("free_run_time") or 0.5)
+
+        if protocol == "ca":
+            cam_suffix   = cfg.get("ca_cam_suffix")   or "cam1:"
+            image_suffix = cfg.get("ca_image_suffix") or "image1:"
+            backend: "PVABackend | CABackend" = CABackend(cam_suffix=cam_suffix, image_suffix=image_suffix)
+            if cfg.get("use_filesaver"):
+                fsaver = cfg.get("filesaver") or "TIFF1:"
+                backend.configure_filesaver(prefix, fsaver)
+        else:
+            backend = PVABackend()
+
         self._image_loader = ImageLoaderModel()
         self._view = ADViewerView(self)
         self._controller = ADViewerController(
-            backend=self._ad_model,
+            backend=backend,
             image_loader=self._image_loader,
             view=self._view,
         )
@@ -57,34 +80,54 @@ class _PVAViewerFrame(wx.Frame):
         self._menu_check_integration = None
         self._menu_check_controls = None
         self._menu_check_fps = None
+        self._menu_switch_proto = None
+        self._menu_free_run     = None
+        self._menu_save_file    = None
         flat_menubar = self._build_menu()
 
         sizer = wx.BoxSizer(wx.VERTICAL)
         if flat_menubar is not None:
             sizer.Add(flat_menubar, 0, wx.EXPAND)
         sizer.Add(self._view, 1, wx.EXPAND)
+
+        self._thumbnail_panel = None
+        if cfg.get("show_thumbnail"):
+            self._build_thumbnail(int(cfg.get("thumbnail_size") or 100))
+            if self._thumbnail_panel is not None:
+                sizer.Add(self._thumbnail_panel, 0, wx.ALIGN_LEFT)
+
         self.SetSizer(sizer)
         self.SetBackgroundColour(wx.BLACK)
-
         self.Bind(wx.EVT_CLOSE, self._on_close)
         self.Show()
 
         self._current_pv_name = pv_name
         self._apply_config(cfg)
+        self._view.set_protocol_label(protocol)
+
+        show_acquire = bool(cfg.get("show_acquire_controls") or (protocol == "ca"))
+        self._view.show_acquire_buttons(show_acquire)
+
+        scandb_inst = cfg.get("scandb_instrument")
+        if scandb_inst:
+            self._build_scandb_selector(scandb_inst)
 
         if pv_name:
             self._controller.subscribe(pv_name)
 
     def _build_menu(self) -> "FlatMenuBar | None":
-        """Build the menu bar. Returns a FlatMenuBar to add to the sizer, or None on macOS (native menubar used)."""
-        import sys
+        """Build the menu bar. Returns a FlatMeuBar to add to the sizer, or None on macOS (native menubar used)."""
         if sys.platform == "darwin":
             menubar = wx.MenuBar()
             file_menu = wx.Menu()
             load_item = file_menu.Append(wx.ID_ANY, "Load Config File…\tCtrl+O")
             save_item = file_menu.Append(wx.ID_ANY, "Save Image…\tCtrl+S")
             copy_item = file_menu.Append(wx.ID_ANY, "Copy Image\tCtrl+C")
+            file_menu.AppendSeparator()
+            self._menu_save_file = file_menu.Append(wx.ID_ANY, "Save to Detector\tCtrl+W")
+            self._menu_save_file.Enable(self._current_protocol == "ca")
             menubar.Append(file_menu, "&File")
+
             view_menu = wx.Menu()
             self._menu_check_integration = view_menu.AppendCheckItem(wx.ID_ANY, "Show Integration Plot\tCtrl+I")
             self._menu_check_integration.Check(True)
@@ -93,21 +136,36 @@ class _PVAViewerFrame(wx.Frame):
             self._menu_check_fps = view_menu.AppendCheckItem(wx.ID_ANY, "Show FPS\tCtrl+F")
             self._menu_check_fps.Check(False)
             menubar.Append(view_menu, "&View")
+
+            proto_menu = wx.Menu()
+            other = "CA" if self._current_protocol == "pva" else "PVA"
+            self._menu_switch_proto = proto_menu.Append(wx.ID_ANY, f"Switch to {other}\tCtrl+P")
+            menubar.Append(proto_menu, "&Protocol")
+
+            acquire_menu = wx.Menu()
+            self._menu_free_run = acquire_menu.Append(wx.ID_ANY, "Free Run")
+            self._menu_free_run.Enable(self._current_protocol == "ca")
+            menubar.Append(acquire_menu, "&Acquire")
+
             self.SetMenuBar(menubar)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_load_config(), load_item)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_save_image(), save_item)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_image(), copy_item)
+            self.Bind(wx.EVT_MENU, lambda _e: self._controller.save_to_detector(), self._menu_save_file)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_integration_plot(), self._menu_check_integration)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_pv_controls(), self._menu_check_controls)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_fps(), self._menu_check_fps)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_switch_protocol(), self._menu_switch_proto)
+            self.Bind(wx.EVT_MENU, lambda _e: self._controller.start_free_run(self._free_run_time), self._menu_free_run)
             return None
 
         bar = FlatMenuBar(self)
         bar.AppendMenu(
             title="File",
-            items=["Load Config File…", "Save Image…", "Copy Image"],
-            shortcuts=["Ctrl+O", "Ctrl+S", "Ctrl+C"],
-            callbacks=[self._on_load_config, self._on_save_image, self._on_copy_image],
+            items=["Load Config File…", "Save Image…", "Copy Image", "Save to Detector"],
+            shortcuts=["Ctrl+O", "Ctrl+S", "Ctrl+C", "Ctrl+W"],
+            callbacks=[self._on_load_config, self._on_save_image, self._on_copy_image,
+                       self._controller.save_to_detector],
         )
         bar.AppendMenu(
             title="View",
@@ -115,26 +173,44 @@ class _PVAViewerFrame(wx.Frame):
             shortcuts=["Ctrl+I", "Ctrl+K", "Ctrl+F"],
             callbacks=[self._on_toggle_integration_plot, self._on_toggle_pv_controls, self._on_toggle_fps],
         )
+        bar.AppendMenu(
+            title="Protocol",
+            items=["Switch Protocol"],
+            shortcuts=["Ctrl+P"],
+            callbacks=[self._on_switch_protocol],
+        )
+        bar.AppendMenu(
+            title="Acquire",
+            items=["Free Run"],
+            shortcuts=[""],
+            callbacks=[lambda: self._controller.start_free_run(self._free_run_time)],
+        )
         # FlatMenuBar shows shortcut hints but doesn't bind keys
         _load_id = wx.NewIdRef()
         _save_id = wx.NewIdRef()
         _copy_id = wx.NewIdRef()
+        _save_det_id = wx.NewIdRef()
         _toggle_id = wx.NewIdRef()
         _controls_id = wx.NewIdRef()
         _fps_id = wx.NewIdRef()
+        _proto_id = wx.NewIdRef()
         self.Bind(wx.EVT_MENU, lambda _e: self._on_load_config(), _load_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_save_image(), _save_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_image(), _copy_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self._controller.save_to_detector(), _save_det_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_integration_plot(), _toggle_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_pv_controls(), _controls_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_fps(), _fps_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_switch_protocol(), _proto_id)
         self.SetAcceleratorTable(wx.AcceleratorTable([
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('O'), _load_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('S'), _save_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('C'), _copy_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('W'), _save_det_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('I'), _toggle_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('K'), _controls_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('F'), _fps_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('P'), _proto_id),
         ]))
         return bar
 
@@ -169,6 +245,12 @@ class _PVAViewerFrame(wx.Frame):
             if path.exists():
                 wx.CallAfter(self._controller._on_load_poni, path)
 
+        rot     = int(cfg.get("default_rotation") or 0)
+        flip_ud = bool(cfg.get("flip_ud") or False)
+        flip_lr = bool(cfg.get("flip_lr") or False)
+        if rot or flip_ud or flip_lr:
+            self._controller.set_transforms(rot90=rot, flip_ud=flip_ud, flip_lr=flip_lr)
+
         prefix = cfg.get("prefix", "")
         controls = cfg.get("epics_controls") or []
         if prefix and controls:
@@ -184,7 +266,7 @@ class _PVAViewerFrame(wx.Frame):
             "Save image",
             wildcard=wildcard,
             style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
-            defaultFile="pvaviewer_capture.png",
+            defaultFile="adviewer_capture.png",
         ) as dlg:
             if dlg.ShowModal() != wx.ID_OK:
                 return
@@ -211,7 +293,7 @@ class _PVAViewerFrame(wx.Frame):
     def _on_load_config(self) -> None:
         with wx.FileDialog(
             self,
-            "Load PVA Viewer config file",
+            "Load AD Viewer config file",
             wildcard="YAML files (*.yaml)|*.yaml|All files (*.*)|*.*",
             style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
         ) as dlg:
@@ -219,21 +301,24 @@ class _PVAViewerFrame(wx.Frame):
                 return
             config_file = dlg.GetPath()
 
-        config = PVAConfig(config_file)
+        config = ADConfig(config_file)
         cfg = config.config
 
         prefix = cfg.get("prefix", "")
         pva_suffix = cfg.get("pva_suffix") or _DEFAULT_PVA_SUFFIX
         new_pv_name = _build_pva_pv(prefix, pva_suffix) if prefix else ""
 
-        title = cfg.get("title") or "PVA Viewer"
+        title = cfg.get("title") or "AD Viewer"
         self.SetTitle(title)
 
+        self._current_prefix = prefix
+        self._pva_suffix = pva_suffix
         self._apply_config(cfg)
 
-        if new_pv_name and new_pv_name != self._current_pv_name:
+        if new_pv_name and new_pv_name != self._current_identifier:
             self._controller.unsubscribe()
             self._controller.subscribe(new_pv_name)
+            self._current_identifier = new_pv_name
             self._current_pv_name = new_pv_name
 
     def _on_toggle_integration_plot(self) -> None:
@@ -257,62 +342,147 @@ class _PVAViewerFrame(wx.Frame):
             visible = not self._view._show_fps
         self._view.set_fps_visible(visible)
 
+    def _on_switch_protocol(self) -> None:
+        new_protocol = "ca" if self._current_protocol == "pva" else "pva"
+        if new_protocol == "pva":
+            new_identifier = _build_pva_pv(self._current_prefix, self._pva_suffix)
+        else:
+            new_identifier = self._current_prefix
+        self._current_protocol = new_protocol
+        self._current_identifier = new_identifier
+        self._controller.switch_backend(new_protocol, new_identifier)
+        self._view.set_protocol_label(new_protocol)
+        self._view.show_acquire_buttons(new_protocol == "ca")
+        if self._menu_switch_proto is not None:
+            other = "CA" if new_protocol == "pva" else "PVA"
+            self._menu_switch_proto.SetItemLabel(f"Switch to {other}\tCtrl+P")
+        if self._menu_save_file is not None:
+            self._menu_save_file.Enable(new_protocol == "ca")
+        if self._menu_free_run is not None:
+            self._menu_free_run.Enable(new_protocol == "ca")
+        _log.info(f"AreaDetectorFrame: switched to {new_protocol.upper()}, identifier={new_identifier}")
+
+    def _build_thumbnail(self, thumb_size: int) -> None:
+        if self._current_protocol == "ca":
+            from epicsapps.areadetector.imagepanel import ThumbNailImagePanel
+            self._thumbnail_panel = ThumbNailImagePanel(
+                self, imgsize=thumb_size, size=(thumb_size + 20, thumb_size + 20)
+            )
+        else:
+            import numpy as np
+            self._thumbnail_panel = wx.StaticBitmap(self, size=(thumb_size, thumb_size))
+            self._controller.set_thumbnail_callback(self._update_thumbnail, every_n=10)
+
+    def _update_thumbnail(self, frame: "object") -> None:
+        if self._thumbnail_panel is None:
+            return
+        import numpy as np
+        img = frame.image if hasattr(frame, "image") else frame
+        if img.ndim == 2:
+            img_rgb = np.stack([img] * 3, axis=-1)
+        else:
+            img_rgb = img
+        h, w = img_rgb.shape[:2]
+        sz = self._thumbnail_panel.GetSize()
+        scale = min(sz.width / max(w, 1), sz.height / max(h, 1))
+        nw, nh = max(1, int(w * scale)), max(1, int(h * scale))
+        img_8 = (img_rgb / max(img_rgb.max(), 1) * 255).astype(np.uint8)
+        bmp = wx.Bitmap.FromBuffer(w, h, img_8.tobytes())
+        bmp_img = bmp.ConvertToImage().Scale(nw, nh, wx.IMAGE_QUALITY_NORMAL)
+        wx.CallAfter(self._thumbnail_panel.SetBitmap, wx.Bitmap(bmp_img))
+
+    def _build_scandb_selector(self, instrument_name: str) -> None:
+        try:
+            from epicsscan.scandb import ScanDB, InstrumentDB
+            scandb = ScanDB()
+            instdb = InstrumentDB(scandb)
+            positions = [p.name for p in instdb.get_positions(instrument_name)]
+        except Exception:
+            _log.warning(f"AreaDetectorFrame: could not load ScanDB instrument {instrument_name!r}")
+            return
+        if len(positions) < 2:
+            return
+
+        panel = wx.Panel(self)
+        sizer = wx.BoxSizer(wx.HORIZONTAL)
+        sizer.Add(wx.StaticText(panel, label=f" {instrument_name}:"), 0, wx.ALIGN_CENTER_VERTICAL)
+        self._scandb_sel = wx.Choice(panel, choices=positions)
+        self._scandb_sel.SetSelection(0)
+        btn = wx.Button(panel, label="Go To", size=(55, -1))
+        btn.Bind(wx.EVT_BUTTON, self._on_scandb_go)
+        sizer.Add(self._scandb_sel, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
+        sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
+        panel.SetSizer(sizer)
+        self.GetSizer().Insert(0, panel, 0, wx.EXPAND | wx.ALL, 2)
+        self.Layout()
+        self._scandb = scandb
+        self._scandb_instname = instrument_name
+        self._instdb = instdb
+
+    def _on_scandb_go(self, event=None) -> None:
+        posname = self._scandb_sel.GetStringSelection()
+        try:
+            self._instdb.restore_position(self._scandb_instname, posname)
+        except Exception:
+            _log.exception(f"AreaDetectorFrame: error moving to ScanDB position {posname!r}")
+
     def _on_close(self, event: wx.CloseEvent) -> None:
-        """Tear down PVA resources before the frame is destroyed."""
         self._controller.shutdown()
         event.Skip()
 
 
-class PVAViewerApp(wx.App):
-    """Standalone wx.App for the PVA Viewer."""
+class AreaDetectorApp(wx.App):
+    """Standalone wx.App for the AD Viewer."""
 
     def __init__(
         self,
         prefix: str = "",
         pv_name: str = "",
         config_file: str = "",
+        protocol: str = "pva",
         dark: Optional[ColorTheme] = None,
         light: Optional[ColorTheme] = None,
     ) -> None:
-        # Accept either a raw prefix or a full pv_name for backwards compat
         self._prefix = prefix
         self._pv_name = pv_name
         self._config_file = config_file
+        self._protocol = protocol
         self._dark = dark
         self._light = light
         super().__init__(False)
 
     def OnInit(self) -> bool:
-        self.SetAppDisplayName("PVA Viewer")
+        self.SetAppDisplayName("AD Viewer")
 
         if sys.platform == "darwin":
             with suppress(Exception):
                 from Foundation import NSBundle
                 info = NSBundle.mainBundle().infoDictionary()
                 if info is not None:
-                    info["CFBundleName"] = "PVA Viewer"
+                    info["CFBundleName"] = "AD Viewer"
             _set_dock_icon()
 
         AppTheme(dark=self._dark, light=self._light)
 
         pv_name = self._pv_name
-        config: PVAConfig | None = None
+        protocol = self._protocol
+        prefix = self._prefix
+        config: "ADConfig | PVAConfig | None" = None
 
-        if pv_name or self._prefix:
-            # Programmatic path (e.g. crystalsweep): skip dialog, use defaults
+        if pv_name or prefix:
             if not pv_name:
-                pv_name = _build_pva_pv(self._prefix)
+                pv_name = _build_pva_pv(prefix)
             if self._config_file:
-                config = PVAConfig(self._config_file)
+                config = ADConfig(self._config_file)
         else:
-            pv_name, config = self._run_connect_dialog()
+            pv_name, config, protocol, prefix = self._run_connect_dialog()
             if pv_name is None:
                 return False
 
-        _PVAViewerFrame(pv_name=pv_name, config=config)
+        AreaDetectorFrame(pv_name=pv_name, config=config, protocol=protocol, prefix=prefix)
         return True
 
-    def _run_connect_dialog(self) -> "tuple[str | None, PVAConfig | None]":
+    def _run_connect_dialog(self) -> "tuple[str | None, ADConfig | None, str, str]":
         recent_prefixes = read_recents_file(RECENT_PREFIXES_FILE)
         recent_configs = read_recents_file(RECENT_CONFIGS_FILE)
 
@@ -321,46 +491,58 @@ class PVAViewerApp(wx.App):
         dlg.Destroy()
 
         if not response.ok:
-            return None, None
+            return None, None, "pva", ""
+
+        protocol = getattr(response, "protocol", "pva")
 
         if response.mode == "prefix":
             prefix = response.prefix
             if not prefix.endswith(":"):
                 prefix = prefix + ":"
             pva_suffix = _DEFAULT_PVA_SUFFIX
-            pv_name = prefix + pva_suffix
+            if protocol == "pva":
+                identifier = prefix + pva_suffix
+            else:
+                identifier = prefix
 
             safe = prefix.rstrip(":").replace(":", "_").replace("/", "_")
-            config_path = Path(get_configfolder()) / f"pvaviewer_{safe}.yaml"
+            config_path = Path(get_configfolder()) / f"adviewer_{safe}.yaml"
             if not config_path.exists():
-                config = PVAConfig()
+                config = ADConfig()
                 config.config["prefix"] = prefix
+                config.config["protocol"] = protocol
                 config.write(str(config_path))
             else:
-                config = PVAConfig(str(config_path))
+                config = ADConfig(str(config_path))
 
             _update_recents(RECENT_PREFIXES_FILE, recent_prefixes, prefix)
             _update_recents(RECENT_CONFIGS_FILE, recent_configs, str(config_path))
-            return pv_name, config
+            return identifier, config, protocol, prefix
 
         else:
             config_file = response.config_file
             if not config_file or not Path(config_file).exists():
                 FlatMessageDialog(None, "Config file not found.", "Error").ShowModal()
-                return None, None
+                return None, None, "pva", ""
 
-            config = PVAConfig(config_file)
+            config = ADConfig(config_file)
             cfg = config.config
             prefix = cfg.get("prefix", "")
             if not prefix:
                 FlatMessageDialog(None, "Config file does not specify a prefix.", "Error").ShowModal()
-                return None, None
+                return None, None, "pva", ""
 
+            protocol = cfg.get("protocol") or protocol
             pva_suffix = cfg.get("pva_suffix") or _DEFAULT_PVA_SUFFIX
-            pv_name = _build_pva_pv(prefix, pva_suffix)
+            if protocol == "pva":
+                identifier = _build_pva_pv(prefix, pva_suffix)
+            else:
+                identifier = prefix
 
             _update_recents(RECENT_CONFIGS_FILE, recent_configs, config_file)
-            return pv_name, config
+            return identifier, config, protocol, prefix
+
+
 
 
 def _update_recents(fname: str, current: list[str], new_entry: str) -> None:
@@ -387,14 +569,14 @@ def _set_dock_icon() -> None:
         NSApplication.sharedApplication().setApplicationIconImage_(ns_image)
 
 
-def run_pvaviewer(
+def run_adviewer(
     prefix: str = "",
     pv_name: str = "",
     config_file: str = "",
+    protocol: str = "pva",
     dark: Optional[ColorTheme] = None,
     light: Optional[ColorTheme] = None,
 ) -> None:
-    """Entry point called by the epicsapps CLI dispatcher."""
     if sys.platform == "win32":
         try:
             wx.App.SetDPIAwareness(wx.DPI_AWARENESS_CTX_PER_MONITOR_AWARE_V2)
@@ -402,5 +584,7 @@ def run_pvaviewer(
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
 
-    app = PVAViewerApp(prefix=prefix, pv_name=pv_name, config_file=config_file, dark=dark, light=light)
+    app = AreaDetectorApp(prefix=prefix, pv_name=pv_name, config_file=config_file,
+                      protocol=protocol, dark=dark, light=light)
     app.MainLoop()
+

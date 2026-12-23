@@ -63,7 +63,6 @@ class EpicsApp:
 APPS = [EpicsApp('Instruments', 'instruments', icon='instrument'),
         EpicsApp('Sample Microscope', 'microscope', icon='microscope'),
         EpicsApp('areaDetector Viewer', 'adviewer', icon='areadetector'),
-        EpicsApp('areaDetector Viewer PVA', 'pvaviewer', icon='pvaviewer'),
         EpicsApp('StripChart',       'stripchart', icon='stripchart'),
         EpicsApp('PVLogger',         'pvlogviewer', icon='logging'),
         EpicsApp('Jupyter Lab', 'jupyterlab', icon='jupyter',
@@ -100,14 +99,10 @@ def run_samplemicroscope(configfile=None, prompt=True):
     MicroscopeApp(configfile=configfile, prompt=prompt).MainLoop()
 
 def run_adviewer(configfile=None, prompt=True):
-    """AD Viewer"""
-    from .areadetector import areaDetectorApp
-    areaDetectorApp(configfile=configfile, prompt=prompt).MainLoop()
+    """AD Viewer (CA + PVA)."""
+    from .areadetector.viewer_app import AreaDetectorApp
+    AreaDetectorApp().MainLoop()
 
-def run_pvaviewer():
-    """PVA Viewer"""
-    from .pva_adviewer.viewer_app import run_pvaviewer
-    run_pvaviewer()
 
 def run_stripchart(configfile=None, prompt=False):
     """StripChart"""
@@ -208,13 +203,12 @@ notes:
         elif isapp('pvlog'):
             runner= run_pvlogger
             kwargs['use_cli'] = args.use_cli
-        elif isapp('ad'):
+        elif isapp('ad') or isapp('pva'):
             runner = run_adviewer
+            kwargs = {}
+
         elif isapp('jupyter'):
             runner = run_jupyterlab
-            kwargs = {}
-        elif isapp('pva'):
-            runner = run_pvaviewer
             kwargs = {}
         else:
             needs_help = True
