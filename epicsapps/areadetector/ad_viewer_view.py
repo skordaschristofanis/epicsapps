@@ -13,7 +13,7 @@ from typing import Callable, Protocol
 import numpy as np
 import wx
 from wxmplot import Histogram
-from wxutils import FlatButton, FlatTextCtrl, FlatIconButton, draw_chevron_left, draw_chevron_right, draw_cog, draw_folder
+from wxutils import FlatTextCtrl, FlatIconButton, draw_chevron_left, draw_chevron_right, draw_cog, draw_folder
 
 from epicsapps.areadetector import ImageCanvas, ImageSettingsPopup, IntegrationPlot, LiveToggle
 from epicsapps.areadetector.pv_panel import PVControlPanel
@@ -87,13 +87,13 @@ class ADViewerView(wx.Panel):
         self._current_frame_index: int = 0
         self._total_frames: int = 0
 
-        self._acquire_start_cb: Callable | None = None
-        self._acquire_stop_cb: Callable | None = None
-        self._acquire_buttons_visible: bool = False
         self._rotation_changed_cb: Callable | None = None
         self._current_rotation: int = 0
         self._current_flip_ud: bool = False
         self._current_flip_lr: bool = False
+
+        self._frame_shape_changed_cb: Callable | None = None
+        self._last_frame_shape: tuple[int, int] | None = None
 
         self._build_layout()
 
@@ -137,14 +137,6 @@ class ADViewerView(wx.Panel):
 
         self._mask_btn = PlotToggleButton(overlay_parent, label="M", tooltip="Toggle pixel masking")
         self._mask_btn.SetAction(lambda _e: self._on_mask_toggle_btn(self._mask_btn.GetValue()))
-
-        self._acquire_start_btn = FlatButton(overlay_parent, label="Start", font=AppTheme.btn_font())
-        self._acquire_start_btn.Bind(wx.EVT_BUTTON, lambda _: self._on_acquire_start())
-        self._acquire_start_btn.Hide()
-
-        self._acquire_stop_btn = FlatButton(overlay_parent, label="Stop", font=AppTheme.btn_font())
-        self._acquire_stop_btn.Bind(wx.EVT_BUTTON, lambda _: self._on_acquire_stop())
-        self._acquire_stop_btn.Hide()
 
         self._protocol_label = wx.StaticText(overlay_parent, label="")
         t = get_theme()
@@ -260,20 +252,11 @@ class ADViewerView(wx.Panel):
     def bind_pixel_size_changed(self, callback: Callable) -> None:
         self._pixel_size_changed_cb = callback
 
-    def bind_acquire_start(self, callback: Callable[[], None]) -> None:
-        self._acquire_start_cb = callback
-
-    def bind_acquire_stop(self, callback: Callable[[], None]) -> None:
-        self._acquire_stop_cb = callback
-
     def bind_rotation_changed(self, callback: Callable[[int, bool, bool], None]) -> None:
         self._rotation_changed_cb = callback
 
-    def show_acquire_buttons(self, visible: bool) -> None:
-        self._acquire_buttons_visible = visible
-        self._acquire_start_btn.Show(visible)
-        self._acquire_stop_btn.Show(visible)
-        self._reposition_overlay_buttons()
+    def bind_frame_shape_changed(self, callback: Callable[[int, int], None]) -> None:
+        self._frame_shape_changed_cb = callback
 
     def set_protocol_label(self, mode: str) -> None:
         if mode:
@@ -321,6 +304,11 @@ class ADViewerView(wx.Panel):
         """Forward frame to the GPU every call and throttle the side widgets."""
         _log.info(f"display_frame: shape={frame.shape}, dtype={frame.dtype}, min={frame.min()}, max={frame.max()}")
         self._current_frame = frame
+        h, w = frame.shape[:2]
+        if (w, h) != self._last_frame_shape:
+            self._last_frame_shape = (w, h)
+            if self._frame_shape_changed_cb is not None:
+                self._frame_shape_changed_cb(w, h)
         display_2d = frame.mean(axis=2) if frame.ndim == 3 else frame.copy()
         self._image_canvas.set_image(display_2d)
         _log.info(f"display_frame: called set_image on canvas")
@@ -585,29 +573,16 @@ class ADViewerView(wx.Panel):
             self._prev_btn.SetPosition(wx.Point(x, 4))
             self._prev_btn.Raise()
 
-        if self._acquire_buttons_visible:
-            start_sz = self._acquire_start_btn.GetBestSize()
-            stop_sz = self._acquire_stop_btn.GetBestSize()
-            ay = panel_h - max(start_sz.height, stop_sz.height) - 4
-            self._acquire_start_btn.SetPosition(wx.Point(4, ay))
-            self._acquire_start_btn.Raise()
-            self._acquire_stop_btn.SetPosition(wx.Point(4 + start_sz.width + 4, ay))
-            self._acquire_stop_btn.Raise()
-
         if self._protocol_label.IsShown():
             self._protocol_label.SetSize(self._protocol_label.GetBestSize())
             pw, ph = self._protocol_label.GetSize()
-            self._protocol_label.SetPosition(wx.Point(4, panel_h - ph - 4 - (
-                (self._acquire_start_btn.GetSize().height + 8) if self._acquire_buttons_visible else 0
-            )))
+            self._protocol_label.SetPosition(wx.Point(4, panel_h - ph - 4))
             self._protocol_label.Raise()
 
     def _overlay_buttons(self) -> list:
         btns = [self._mask_btn, self._load_file_btn, self._settings_btn, self._live_toggle]
         if self._total_frames > 1:
             btns += [self._prev_btn, self._next_btn]
-        if self._acquire_buttons_visible:
-            btns += [self._acquire_start_btn, self._acquire_stop_btn]
         return btns
 
     def _update_overlay_hover(self, pt: wx.Point) -> None:
@@ -734,14 +709,6 @@ class ADViewerView(wx.Panel):
     def _on_mask_toggle_btn(self, active: bool) -> None:
         if self._mask_toggle_cb is not None:
             self._mask_toggle_cb(active)
-
-    def _on_acquire_start(self) -> None:
-        if self._acquire_start_cb is not None:
-            self._acquire_start_cb()
-
-    def _on_acquire_stop(self) -> None:
-        if self._acquire_stop_cb is not None:
-            self._acquire_stop_cb()
 
     def _apply_rotation(self, rot: int, flip_ud: bool, flip_lr: bool) -> None:
         self._current_rotation = rot

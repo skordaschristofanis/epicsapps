@@ -82,8 +82,6 @@ class ADViewerController:
         self._stats_timer.Start(1000)
 
         self._view.bind_rotation_changed(self._on_rotation_changed)
-        self._view.bind_acquire_start(self.start_acquire)
-        self._view.bind_acquire_stop(self.stop_acquire)
 
     def _on_stats_tick(self, _event=None) -> None:
         now = time.monotonic()

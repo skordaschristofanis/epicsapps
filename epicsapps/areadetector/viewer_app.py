@@ -58,6 +58,9 @@ class AreaDetectorFrame(wx.Frame):
         self._pva_suffix: str = cfg.get("pva_suffix") or _DEFAULT_PVA_SUFFIX
         self._current_identifier: str = pv_name
         self._free_run_time: float = float(cfg.get("free_run_time") or 0.5)
+        self._cam_suffix: str = cfg.get("ca_cam_suffix") or "cam1:"
+        self._image_suffix: str = cfg.get("ca_image_suffix") or "image1:"
+        self._filesaver_suffix: str = cfg.get("filesaver") or "TIFF1:"
 
         if protocol == "ca":
             cam_suffix   = cfg.get("ca_cam_suffix")   or "cam1:"
@@ -68,6 +71,8 @@ class AreaDetectorFrame(wx.Frame):
                 backend.configure_filesaver(prefix, fsaver)
         else:
             backend = PVABackend()
+            if prefix:
+                backend.set_acquire_prefix(prefix, self._cam_suffix)
 
         self._image_loader = ImageLoaderModel()
         self._view = ADViewerView(self)
@@ -76,6 +81,7 @@ class AreaDetectorFrame(wx.Frame):
             image_loader=self._image_loader,
             view=self._view,
         )
+        self._view.bind_frame_shape_changed(self._on_frame_shape_changed)
 
         self._menu_check_integration = None
         self._menu_check_controls = None
@@ -88,7 +94,12 @@ class AreaDetectorFrame(wx.Frame):
         sizer = wx.BoxSizer(wx.VERTICAL)
         if flat_menubar is not None:
             sizer.Add(flat_menubar, 0, wx.EXPAND)
-        sizer.Add(self._view, 1, wx.EXPAND)
+
+        self._side_panel = self._build_side_panel()
+        content = wx.BoxSizer(wx.HORIZONTAL)
+        content.Add(self._side_panel, 0, wx.EXPAND)
+        content.Add(self._view, 1, wx.EXPAND)
+        sizer.Add(content, 1, wx.EXPAND)
 
         self._thumbnail_panel = None
         if cfg.get("show_thumbnail"):
@@ -104,9 +115,6 @@ class AreaDetectorFrame(wx.Frame):
         self._current_pv_name = pv_name
         self._apply_config(cfg)
         self._view.set_protocol_label(protocol)
-
-        show_acquire = bool(cfg.get("show_acquire_controls") or (protocol == "ca"))
-        self._view.show_acquire_buttons(show_acquire)
 
         scandb_inst = cfg.get("scandb_instrument")
         if scandb_inst:
@@ -144,7 +152,6 @@ class AreaDetectorFrame(wx.Frame):
 
             acquire_menu = wx.Menu()
             self._menu_free_run = acquire_menu.Append(wx.ID_ANY, "Free Run")
-            self._menu_free_run.Enable(self._current_protocol == "ca")
             menubar.Append(acquire_menu, "&Acquire")
 
             self.SetMenuBar(menubar)
@@ -213,6 +220,139 @@ class AreaDetectorFrame(wx.Frame):
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('P'), _proto_id),
         ]))
         return bar
+
+    def _build_side_panel(self) -> wx.ScrolledWindow:
+        from wxmplot.colors import get_colormap_names
+        from wxutils import FlatButton, FlatCheckBox, FlatCombo, FlatLabel, FlatTextCtrl
+        from epicsapps.areadetector.theme import AppTheme, get_theme
+
+        t = get_theme()
+        panel = wx.ScrolledWindow(self, style=wx.VSCROLL)
+        panel.SetScrollRate(0, 10)
+        panel.SetBackgroundColour(t.background)
+        panel.SetMinSize((200, -1))
+
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        _pad = 6
+
+        def _sep():
+            line = wx.Panel(panel, size=(-1, 1))
+            line.SetBackgroundColour(wx.Colour(
+                t.foreground.Red() // 4,
+                t.foreground.Green() // 4,
+                t.foreground.Blue() // 4,
+            ))
+            return line
+
+        def _lbl(text, bold=False):
+            font = AppTheme.scaled_font(10, weight=wx.FONTWEIGHT_BOLD if bold else wx.FONTWEIGHT_NORMAL)
+            w = FlatLabel(panel, label=text, font=font)
+            w.SetForegroundColour(t.foreground)
+            return w
+
+        # --- detector info ---
+        self._side_prefix_label = _lbl(self._current_prefix or "", bold=True)
+        self._side_size_label = _lbl("")
+        sizer.Add(self._side_prefix_label, 0, wx.EXPAND | wx.LEFT | wx.TOP, _pad)
+        sizer.Add(self._side_size_label, 0, wx.EXPAND | wx.LEFT | wx.BOTTOM, _pad // 2)
+        sizer.Add(_sep(), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, _pad)
+
+        # --- protocol + switch ---
+        proto_row = wx.BoxSizer(wx.HORIZONTAL)
+        self._side_proto_label = _lbl(self._current_protocol.upper(), bold=True)
+        self._side_switch_btn = FlatButton(panel, label="Switch", font=AppTheme.btn_font())
+        self._side_switch_btn.Bind(wx.EVT_BUTTON, lambda _: self._on_switch_protocol())
+        proto_row.Add(self._side_proto_label, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, _pad)
+        proto_row.Add(self._side_switch_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, _pad)
+        sizer.Add(proto_row, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, _pad // 2)
+        sizer.Add(_sep(), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, _pad)
+
+        # --- start / stop ---
+        acq_row = wx.BoxSizer(wx.HORIZONTAL)
+        self._side_start_btn = FlatButton(panel, label="Start", font=AppTheme.btn_font())
+        self._side_stop_btn = FlatButton(panel, label="Stop", font=AppTheme.btn_font())
+        self._side_start_btn.Bind(wx.EVT_BUTTON, lambda _: self._controller.start_acquire())
+        self._side_stop_btn.Bind(wx.EVT_BUTTON, lambda _: self._controller.stop_acquire())
+        acq_row.Add(self._side_start_btn, 1, wx.EXPAND | wx.LEFT, _pad)
+        acq_row.Add(self._side_stop_btn, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 4)
+        sizer.Add(acq_row, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, _pad // 2)
+
+        # --- free run + time ---
+        free_row = wx.BoxSizer(wx.HORIZONTAL)
+        self._side_free_btn = FlatButton(panel, label="Free Run", font=AppTheme.btn_font())
+        self._side_free_btn.Bind(wx.EVT_BUTTON, lambda _: self._on_side_free_run())
+        self._side_free_time = FlatTextCtrl(
+            panel, value=f"{self._free_run_time:.3g}",
+            size=wx.Size(42, AppTheme.btn_h),
+        )
+        free_row.Add(self._side_free_btn, 1, wx.EXPAND | wx.LEFT, _pad)
+        free_row.Add(self._side_free_time, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
+        free_row.Add(_lbl("s"), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 4)
+        sizer.Add(free_row, 0, wx.EXPAND | wx.BOTTOM, _pad // 2)
+        sizer.Add(_sep(), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, _pad)
+
+        # --- colormap ---
+        sizer.Add(_lbl("Colormap"), 0, wx.EXPAND | wx.LEFT | wx.TOP, _pad)
+        _all_cmaps = get_colormap_names()
+        _base_cmaps = [n for n in _all_cmaps if not n.endswith("_r")]
+        self._side_cmap_names = _base_cmaps
+        cur_cmap = getattr(self._view, "_current_colormap", "grays")
+        _is_reversed = cur_cmap.endswith("_r")
+        _base_name = cur_cmap[:-2] if _is_reversed else cur_cmap
+        self._side_cmap_choice = FlatCombo(panel, choices=_base_cmaps)
+        if _base_name in _base_cmaps:
+            self._side_cmap_choice.SetSelection(_base_cmaps.index(_base_name))
+        self._side_cmap_choice.Bind(wx.EVT_CHOICE, lambda _: self._on_side_colormap())
+        sizer.Add(self._side_cmap_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _pad)
+
+        self._side_cmap_reverse_cb = FlatCheckBox(panel, label="Reverse", value=_is_reversed)
+        self._side_cmap_reverse_cb.SetAction(lambda _: self._on_side_colormap())
+        sizer.Add(self._side_cmap_reverse_cb, 0, wx.EXPAND | wx.LEFT | wx.TOP, _pad)
+        sizer.Add(_sep(), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _pad)
+
+        # --- contrast (percentile clip) ---
+        sizer.Add(_lbl("Contrast %"), 0, wx.EXPAND | wx.LEFT | wx.TOP, _pad)
+        _contrast_opts = ["None", "0.001", "0.01", "0.1", "1.0", "2.0", "5.0", "10.0"]
+        self._side_contrast_choice = FlatCombo(panel, choices=_contrast_opts)
+        self._side_contrast_choice.SetSelection(0)
+        self._side_contrast_choice.Bind(wx.EVT_CHOICE, lambda _: self._on_side_contrast())
+        sizer.Add(self._side_contrast_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _pad)
+
+        panel.SetSizer(sizer)
+        return panel
+
+    def _on_frame_shape_changed(self, w: int, h: int) -> None:
+        if hasattr(self, "_side_size_label"):
+            self._side_size_label.SetLabel(f"{w} × {h}")
+
+    def _on_side_colormap(self) -> None:
+        sel = self._side_cmap_choice.GetStringSelection()
+        if not sel:
+            return
+        name = (sel + "_r") if self._side_cmap_reverse_cb.GetValue() else sel
+        self._view._apply_colormap(name)
+
+    def _on_side_contrast(self) -> None:
+        sel = self._side_contrast_choice.GetStringSelection()
+        if sel == "None":
+            self._view._apply_percentile_level(None)
+        else:
+            try:
+                self._view._apply_percentile_level(float(sel))
+            except ValueError:
+                pass
+
+    def _on_side_free_run(self) -> None:
+        try:
+            t = float(self._side_free_time.GetValue())
+        except ValueError:
+            t = self._free_run_time
+        self._free_run_time = t
+        self._controller.start_free_run(t)
+
+    def _update_side_protocol(self, protocol: str) -> None:
+        if hasattr(self, "_side_proto_label"):
+            self._side_proto_label.SetLabel(protocol.upper())
 
     def _apply_config(self, cfg: dict) -> None:
         show_plot = bool(cfg.get("show_integration_plot", True))
@@ -351,15 +491,17 @@ class AreaDetectorFrame(wx.Frame):
         self._current_protocol = new_protocol
         self._current_identifier = new_identifier
         self._controller.switch_backend(new_protocol, new_identifier)
+        if new_protocol == "pva":
+            new_backend = self._controller._backend
+            if hasattr(new_backend, "set_acquire_prefix") and self._current_prefix:
+                new_backend.set_acquire_prefix(self._current_prefix, self._cam_suffix)
         self._view.set_protocol_label(new_protocol)
-        self._view.show_acquire_buttons(new_protocol == "ca")
+        self._update_side_protocol(new_protocol)
         if self._menu_switch_proto is not None:
             other = "CA" if new_protocol == "pva" else "PVA"
             self._menu_switch_proto.SetItemLabel(f"Switch to {other}\tCtrl+P")
         if self._menu_save_file is not None:
             self._menu_save_file.Enable(new_protocol == "ca")
-        if self._menu_free_run is not None:
-            self._menu_free_run.Enable(new_protocol == "ca")
         _log.info(f"AreaDetectorFrame: switched to {new_protocol.upper()}, identifier={new_identifier}")
 
     def _build_thumbnail(self, thumb_size: int) -> None:

@@ -252,6 +252,8 @@ class PVABackend:
         self._stop_event = Event()
 
         self._lock = Lock()
+        self._acquire_prefix: str = ""
+        self._cam_suffix: str = "cam1:"
         self._frame: FrameModel | None = None
         self._stats = StreamStatsModel()
         self._observers: list[FrameObserver] = []
@@ -396,6 +398,40 @@ class PVABackend:
         self._slot.wake()
         for t in decoder_threads:
             t.join(timeout=self.join_timeout)
+
+    def set_acquire_prefix(self, prefix: str, cam_suffix: str = "cam1:") -> None:
+        with self._lock:
+            self._acquire_prefix = prefix if prefix.endswith(":") else prefix + ":"
+            self._cam_suffix = cam_suffix
+
+    def start_acquire(self) -> None:
+        self._caput_acquire(1)
+
+    def stop_acquire(self) -> None:
+        self._caput_acquire(0)
+
+    def start_free_run(self, acquire_time: float = 0.5) -> None:
+        import epics
+        with self._lock:
+            cam = self._acquire_prefix + self._cam_suffix
+        try:
+            epics.caput(f"{cam}AcquireTime", acquire_time)
+            epics.caput(f"{cam}AcquirePeriod", acquire_time)
+            epics.caput(f"{cam}NumImages", int(3 * 86400 / max(acquire_time, 0.001)))
+            epics.caput(f"{cam}Acquire", 1)
+        except Exception:
+            _log.exception("PVABackend: error starting free-run")
+
+    def _caput_acquire(self, value: int) -> None:
+        import epics
+        with self._lock:
+            cam = self._acquire_prefix + self._cam_suffix
+        if not cam.strip(":"):
+            return
+        try:
+            epics.caput(f"{cam}Acquire", value)
+        except Exception:
+            _log.exception(f"PVABackend: error setting Acquire={value}")
 
     def shutdown(self) -> None:
         self.unsubscribe()
