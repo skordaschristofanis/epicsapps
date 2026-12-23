@@ -48,6 +48,7 @@ class ADViewerController:
         self._rot90: int = 0
         self._flip_ud: bool = False
         self._flip_lr: bool = False
+        self._last_raw_frame: np.ndarray | None = None
 
         # Stored data for toggling inspect mode without re-integrating
         self._last_xs: np.ndarray | None = None
@@ -181,6 +182,17 @@ class ADViewerController:
 
     def _on_rotation_changed(self, rot: int, flip_ud: bool, flip_lr: bool) -> None:
         self.set_transforms(rot90=rot, flip_ud=flip_ud, flip_lr=flip_lr)
+        if self._last_raw_frame is not None:
+            wx.CallAfter(self._rerender_last_frame)
+
+    def _rerender_last_frame(self) -> None:
+        if self._last_raw_frame is None:
+            return
+        try:
+            frame = self._apply_transforms(self._last_raw_frame.copy())
+            self._view.update_frame(frame)
+        except Exception:
+            _log.exception("Error re-rendering after transform change")
 
     def _on_new_frame(self, frame: FrameModel) -> None:
         """Deliver a detector frame to the view on the GUI thread, dropping frames if busy."""
@@ -201,6 +213,7 @@ class ADViewerController:
                 _log.warning("_on_new_frame_gui called but frame is None")
                 return
             _log.info(f"Displaying frame on GUI thread, shape={frame.shape}, dtype={frame.dtype}")
+            self._last_raw_frame = frame
             frame = self._apply_transforms(frame)
             self._view.update_frame(frame)
             if hasattr(self, "_thumb_callback") and self._thumb_callback is not None:

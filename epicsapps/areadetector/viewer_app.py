@@ -135,6 +135,10 @@ class AreaDetectorFrame(wx.Frame):
             file_menu.AppendSeparator()
             self._menu_save_file = file_menu.Append(wx.ID_ANY, "Save to Detector\tCtrl+W")
             self._menu_save_file.Enable(self._current_protocol == "ca")
+            file_menu.AppendSeparator()
+            save_cfg_item = file_menu.Append(wx.ID_ANY, "Save Config\tCtrl+E")
+            file_menu.AppendSeparator()
+            exit_item = file_menu.Append(wx.ID_ANY, "E&xit\tCtrl+Q")
             menubar.Append(file_menu, "&File")
 
             view_menu = wx.Menu()
@@ -142,7 +146,7 @@ class AreaDetectorFrame(wx.Frame):
             self._menu_check_integration.Check(True)
             self._menu_check_controls = view_menu.AppendCheckItem(wx.ID_ANY, "Show PV Controls\tCtrl+K")
             self._menu_check_controls.Check(True)
-            self._menu_check_fps = view_menu.AppendCheckItem(wx.ID_ANY, "Show FPS\tCtrl+F")
+            self._menu_check_fps = view_menu.AppendCheckItem(wx.ID_ANY, "Show FPS\tCtrl+Y")
             self._menu_check_fps.Check(False)
             menubar.Append(view_menu, "&View")
 
@@ -151,34 +155,55 @@ class AreaDetectorFrame(wx.Frame):
             self._menu_switch_proto = proto_menu.Append(wx.ID_ANY, f"Switch to {other}\tCtrl+P")
             menubar.Append(proto_menu, "&Protocol")
 
+            options_menu = wx.Menu()
+            rot_item   = options_menu.Append(wx.ID_ANY, "Rotate CCW\tCtrl+R")
+            flip_ud_item = options_menu.Append(wx.ID_ANY, "Flip Up/Down\tCtrl+T")
+            flip_lr_item = options_menu.Append(wx.ID_ANY, "Flip Left/Right\tCtrl+G")
+            options_menu.AppendSeparator()
+            reset_item = options_menu.Append(wx.ID_ANY, "Reset Rotations")
+            menubar.Append(options_menu, "&Options")
+
             acquire_menu = wx.Menu()
             self._menu_free_run = acquire_menu.Append(wx.ID_ANY, "Free Run")
             menubar.Append(acquire_menu, "&Acquire")
+
+            help_menu = wx.Menu()
+            about_item = help_menu.Append(wx.ID_ANY, "About")
+            menubar.Append(help_menu, "&Help")
 
             self.SetMenuBar(menubar)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_load_config(), load_item)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_save_image(), save_item)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_image(), copy_item)
             self.Bind(wx.EVT_MENU, lambda _e: self._controller.save_to_detector(), self._menu_save_file)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_save_config(), save_cfg_item)
+            self.Bind(wx.EVT_MENU, lambda _e: self.Close(), exit_item)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_integration_plot(), self._menu_check_integration)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_pv_controls(), self._menu_check_controls)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_fps(), self._menu_check_fps)
             self.Bind(wx.EVT_MENU, lambda _e: self._on_switch_protocol(), self._menu_switch_proto)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_rotate_ccw(), rot_item)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_flip_ud(), flip_ud_item)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_flip_lr(), flip_lr_item)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_reset_transforms(), reset_item)
             self.Bind(wx.EVT_MENU, lambda _e: self._controller.start_free_run(self._free_run_time), self._menu_free_run)
+            self.Bind(wx.EVT_MENU, lambda _e: self._on_about(), about_item)
             return None
 
         bar = FlatMenuBar(self)
         bar.AppendMenu(
             title="File",
-            items=["Load Config File…", "Save Image…", "Copy Image", "Save to Detector"],
-            shortcuts=["Ctrl+O", "Ctrl+S", "Ctrl+C", "Ctrl+W"],
+            items=["Load Config File…", "Save Image…", "Copy Image", "Save to Detector",
+                   "Save Config", "Exit"],
+            shortcuts=["Ctrl+O", "Ctrl+S", "Ctrl+C", "Ctrl+W", "Ctrl+E", "Ctrl+Q"],
             callbacks=[self._on_load_config, self._on_save_image, self._on_copy_image,
-                       self._controller.save_to_detector],
+                       self._controller.save_to_detector, self._on_save_config,
+                       lambda: self.Close()],
         )
         bar.AppendMenu(
             title="View",
             items=["Toggle Integration Plot", "Toggle PV Controls", "Toggle FPS"],
-            shortcuts=["Ctrl+I", "Ctrl+K", "Ctrl+F"],
+            shortcuts=["Ctrl+I", "Ctrl+K", "Ctrl+Y"],
             callbacks=[self._on_toggle_integration_plot, self._on_toggle_pv_controls, self._on_toggle_fps],
         )
         bar.AppendMenu(
@@ -188,37 +213,65 @@ class AreaDetectorFrame(wx.Frame):
             callbacks=[self._on_switch_protocol],
         )
         bar.AppendMenu(
+            title="Options",
+            items=["Rotate CCW", "Flip Up/Down", "Flip Left/Right", "Reset Rotations"],
+            shortcuts=["Ctrl+R", "Ctrl+T", "Ctrl+G", ""],
+            callbacks=[self._on_rotate_ccw, self._on_flip_ud, self._on_flip_lr,
+                       self._on_reset_transforms],
+        )
+        bar.AppendMenu(
             title="Acquire",
             items=["Free Run"],
             shortcuts=[""],
             callbacks=[lambda: self._controller.start_free_run(self._free_run_time)],
         )
-        # FlatMenuBar shows shortcut hints but doesn't bind keys
-        _load_id = wx.NewIdRef()
-        _save_id = wx.NewIdRef()
-        _copy_id = wx.NewIdRef()
+        bar.AppendMenu(
+            title="Help",
+            items=["About"],
+            shortcuts=[""],
+            callbacks=[self._on_about],
+        )
+        # FlatMenuBar shows shortcut hints but doesn't bind keys — wire via accelerator table
+        _load_id     = wx.NewIdRef()
+        _save_id     = wx.NewIdRef()
+        _copy_id     = wx.NewIdRef()
         _save_det_id = wx.NewIdRef()
-        _toggle_id = wx.NewIdRef()
+        _save_cfg_id = wx.NewIdRef()
+        _exit_id     = wx.NewIdRef()
+        _toggle_id   = wx.NewIdRef()
         _controls_id = wx.NewIdRef()
-        _fps_id = wx.NewIdRef()
-        _proto_id = wx.NewIdRef()
+        _fps_id      = wx.NewIdRef()
+        _proto_id    = wx.NewIdRef()
+        _rot_id      = wx.NewIdRef()
+        _flip_ud_id  = wx.NewIdRef()
+        _flip_lr_id  = wx.NewIdRef()
         self.Bind(wx.EVT_MENU, lambda _e: self._on_load_config(), _load_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_save_image(), _save_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_copy_image(), _copy_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._controller.save_to_detector(), _save_det_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_save_config(), _save_cfg_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self.Close(), _exit_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_integration_plot(), _toggle_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_pv_controls(), _controls_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_toggle_fps(), _fps_id)
         self.Bind(wx.EVT_MENU, lambda _e: self._on_switch_protocol(), _proto_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_rotate_ccw(), _rot_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_flip_ud(), _flip_ud_id)
+        self.Bind(wx.EVT_MENU, lambda _e: self._on_flip_lr(), _flip_lr_id)
         self.SetAcceleratorTable(wx.AcceleratorTable([
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('O'), _load_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('S'), _save_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('C'), _copy_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('W'), _save_det_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('E'), _save_cfg_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('Q'), _exit_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('I'), _toggle_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('K'), _controls_id),
-            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('F'), _fps_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('Y'), _fps_id),
             wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('P'), _proto_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('R'), _rot_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('T'), _flip_ud_id),
+            wx.AcceleratorEntry(wx.ACCEL_CTRL, ord('G'), _flip_lr_id),
         ]))
         return bar
 
@@ -541,6 +594,47 @@ class AreaDetectorFrame(wx.Frame):
         else:
             visible = not self._view._show_fps
         self._view.set_fps_visible(visible)
+
+    def _on_rotate_ccw(self) -> None:
+        c = self._controller
+        new_rot = ((c._rot90 + 1) % 4) * 90
+        c._on_rotation_changed(new_rot, c._flip_ud, c._flip_lr)
+
+    def _on_flip_ud(self) -> None:
+        c = self._controller
+        c._on_rotation_changed(c._rot90 * 90, not c._flip_ud, c._flip_lr)
+
+    def _on_flip_lr(self) -> None:
+        c = self._controller
+        c._on_rotation_changed(c._rot90 * 90, c._flip_ud, not c._flip_lr)
+
+    def _on_reset_transforms(self) -> None:
+        self._controller._on_rotation_changed(0, False, False)
+
+    def _on_save_config(self) -> None:
+        with wx.FileDialog(
+            self,
+            "Save AD Viewer config",
+            wildcard="YAML files (*.yaml)|*.yaml|All files (*.*)|*.*",
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+            defaultFile="areadetector.yaml",
+        ) as dlg:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            path = dlg.GetPath()
+        from epicsapps.areadetector.ad_config import ADConfig
+        cfg = ADConfig()
+        cfg.config["prefix"] = self._current_prefix
+        cfg.config["protocol"] = self._current_protocol
+        cfg.write(path)
+        _log.info(f"AreaDetectorFrame: config saved to {path}")
+
+    def _on_about(self) -> None:
+        FlatMessageDialog(
+            self,
+            "AD Viewer\nUnified pvAccess + Channel Access areaDetector viewer.",
+            "About AD Viewer",
+        ).ShowModal()
 
     def _on_switch_protocol(self) -> None:
         new_protocol = "ca" if self._current_protocol == "pva" else "pva"
