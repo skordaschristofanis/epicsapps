@@ -644,11 +644,16 @@ class AreaDetectorFrame(wx.Frame):
             new_identifier = self._current_prefix
         self._current_protocol = new_protocol
         self._current_identifier = new_identifier
-        self._controller.switch_backend(new_protocol, new_identifier)
-        if new_protocol == "pva":
-            new_backend = self._controller._backend
-            if hasattr(new_backend, "set_acquire_prefix") and self._current_prefix:
-                new_backend.set_acquire_prefix(self._current_prefix, self._cam_suffix)
+        self._controller.switch_backend(
+            new_protocol,
+            new_identifier,
+            cam_suffix=self._cam_suffix,
+            image_suffix=self._image_suffix,
+        )
+        if new_protocol == "pva" and self._current_prefix:
+            self._controller._backend.set_acquire_prefix(self._current_prefix, self._cam_suffix)
+        elif new_protocol == "ca" and self._current_prefix:
+            self._controller.configure_filesaver(self._current_prefix, self._filesaver_suffix)
         self._view.set_protocol_label(new_protocol)
         self._update_side_protocol(new_protocol)
         if self._menu_switch_proto is not None:

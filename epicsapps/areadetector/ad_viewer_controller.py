@@ -147,17 +147,27 @@ class ADViewerController:
 
         return _guarded
 
-    def switch_backend(self, mode: str, identifier: str) -> None:
+    def switch_backend(
+        self,
+        mode: str,
+        identifier: str,
+        cam_suffix: str = "cam1:",
+        image_suffix: str = "image1:",
+    ) -> None:
         """Swap transport live. mode is 'pva' or 'ca'. identifier is PV name (PVA) or detector prefix (CA)."""
         self._switch_gen += 1
         self._backend.unsubscribe()
         if mode == "ca":
-            self._backend = CABackend()
+            self._backend = CABackend(cam_suffix=cam_suffix, image_suffix=image_suffix)
         else:
             self._backend = PVABackend()
         self._stats_prev = None
         self._backend.subscribe(identifier, self._make_guarded_callback())
         _log.info(f"ADViewerController: switched to {mode.upper()}, identifier={identifier}")
+
+    def configure_filesaver(self, prefix: str, fsaver_suffix: str = "TIFF1:") -> None:
+        if hasattr(self._backend, "configure_filesaver"):
+            self._backend.configure_filesaver(prefix, fsaver_suffix)
 
     def start_acquire(self) -> None:
         if hasattr(self._backend, "start_acquire"):
