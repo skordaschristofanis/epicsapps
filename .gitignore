@@ -16,3 +16,11 @@ epicsapps.egg-info/PKG-INFO
 epicsapps.egg-info/entry_points.txt
 epicsapps.egg-info/requires.txt
 epicsapps.egg-info/SOURCES.txt
+*.egg-info/
+__pycache__/
+./venv
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+*~
