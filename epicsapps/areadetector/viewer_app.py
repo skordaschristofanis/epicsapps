@@ -58,6 +58,7 @@ class AreaDetectorFrame(wx.Frame):
         self._pva_suffix: str = cfg.get("pva_suffix") or _DEFAULT_PVA_SUFFIX
         self._current_identifier: str = pv_name
         self._free_run_time: float = float(cfg.get("free_run_time") or 0.5)
+        self._show_free_run: bool = bool(cfg.get("show_free_run", False))
         self._cam_suffix: str = cfg.get("ca_cam_suffix") or "cam1:"
         self._image_suffix: str = cfg.get("ca_image_suffix") or "image1:"
         self._filesaver_suffix: str = cfg.get("filesaver") or "TIFF1:"
@@ -278,17 +279,20 @@ class AreaDetectorFrame(wx.Frame):
         sizer.Add(acq_row, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, _pad // 2)
 
         # --- free run + time ---
-        free_row = wx.BoxSizer(wx.HORIZONTAL)
-        self._side_free_btn = FlatButton(panel, label="Free Run", font=AppTheme.btn_font())
-        self._side_free_btn.Bind(wx.EVT_BUTTON, lambda _: self._on_side_free_run())
-        self._side_free_time = FlatTextCtrl(
-            panel, value=f"{self._free_run_time:.3g}",
-            size=wx.Size(42, AppTheme.btn_h),
-        )
-        free_row.Add(self._side_free_btn, 1, wx.EXPAND | wx.LEFT, _pad)
-        free_row.Add(self._side_free_time, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
-        free_row.Add(_lbl("s"), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 4)
-        sizer.Add(free_row, 0, wx.EXPAND | wx.BOTTOM, _pad // 2)
+        self._side_free_btn = None
+        self._side_free_time = None
+        if self._show_free_run:
+            free_row = wx.BoxSizer(wx.HORIZONTAL)
+            self._side_free_btn = FlatButton(panel, label="Free Run", font=AppTheme.btn_font())
+            self._side_free_btn.Bind(wx.EVT_BUTTON, lambda _: self._on_side_free_run())
+            self._side_free_time = FlatTextCtrl(
+                panel, value=f"{self._free_run_time:.3g}",
+                size=wx.Size(42, AppTheme.btn_h),
+            )
+            free_row.Add(self._side_free_btn, 1, wx.EXPAND | wx.LEFT, _pad)
+            free_row.Add(self._side_free_time, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
+            free_row.Add(_lbl("s"), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 4)
+            sizer.Add(free_row, 0, wx.EXPAND | wx.BOTTOM, _pad // 2)
         sizer.Add(_sep(), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, _pad)
 
         # --- colormap ---
@@ -318,8 +322,62 @@ class AreaDetectorFrame(wx.Frame):
         self._side_contrast_choice.Bind(wx.EVT_CHOICE, lambda _: self._on_side_contrast())
         sizer.Add(self._side_contrast_choice, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _pad)
 
+        # --- PV controls (populated later by _set_side_pv_controls) ---
+        sizer.Add(_sep(), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, _pad)
+        self._side_pv_panel: "wx.Window | None" = None
+        self._side_sizer = sizer
+
         panel.SetSizer(sizer)
         return panel
+
+    def _set_side_pv_controls(
+        self,
+        prefix: str,
+        controls: list,
+        default_width: int = 140,
+        default_fontsize: int = 12,
+        columns: int = 1,
+    ) -> None:
+        import threading
+        from epics import get_pv, poll
+
+        def _preconnect() -> None:
+            for entry in controls:
+                pvname = entry[1]
+                use_prefix = entry[2]
+                rsuff = entry[4] if len(entry) > 4 else False
+                if use_prefix:
+                    pvname = prefix + pvname
+                get_pv(pvname)
+                if rsuff:
+                    get_pv(pvname + rsuff)
+            poll(0.1)
+            wx.CallAfter(self._add_side_pv_panel, prefix, controls, default_width, default_fontsize, columns)
+
+        threading.Thread(target=_preconnect, daemon=True).start()
+
+    def _add_side_pv_panel(
+        self,
+        prefix: str,
+        controls: list,
+        default_width: int,
+        default_fontsize: int,
+        columns: int,
+    ) -> None:
+        from epicsapps.areadetector.pv_panel import PVControlPanel
+        if self._side_pv_panel is not None:
+            self._side_sizer.Detach(self._side_pv_panel)
+            self._side_pv_panel.Destroy()
+            self._side_pv_panel = None
+        self._side_pv_panel = PVControlPanel(
+            self._side_panel, prefix, controls,
+            default_width=default_width,
+            default_fontsize=default_fontsize,
+            columns=columns,
+        )
+        self._side_sizer.Add(self._side_pv_panel, 0, wx.EXPAND | wx.ALL, 4)
+        self._side_panel.Layout()
+        self._side_panel.FitInside()
 
     def _on_frame_shape_changed(self, w: int, h: int) -> None:
         if hasattr(self, "_side_size_label"):
@@ -343,6 +401,8 @@ class AreaDetectorFrame(wx.Frame):
                 pass
 
     def _on_side_free_run(self) -> None:
+        if self._side_free_time is None:
+            return
         try:
             t = float(self._side_free_time.GetValue())
         except ValueError:
@@ -397,7 +457,7 @@ class AreaDetectorFrame(wx.Frame):
             default_width = int(cfg.get("control_width") or 140)
             default_fontsize = int(cfg.get("control_fontsize") or 12)
             columns = max(1, int(cfg.get("control_columns") or 1))
-            wx.CallAfter(self._view.set_pv_controls, prefix, controls, default_width, default_fontsize, columns)
+            self._set_side_pv_controls(prefix, controls, default_width, default_fontsize, columns)
 
     def _on_save_image(self) -> None:
         wildcard = "PNG files (*.png)|*.png|TIFF files (*.tiff;*.tif)|*.tiff;*.tif"
