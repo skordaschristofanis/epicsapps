@@ -15,10 +15,10 @@ import wx
 from wxmplot import Histogram
 from wxutils import FlatTextCtrl, FlatIconButton, draw_chevron_left, draw_chevron_right, draw_cog, draw_folder
 
-from epicsapps.pva_adviewer import ImageCanvas, ImageSettingsPopup, IntegrationPlot, LiveToggle
-from epicsapps.pva_adviewer.pv_panel import PVControlPanel
-from epicsapps.pva_adviewer.theme import AppTheme, get_theme
-from epicsapps.pva_adviewer.widgets import PlotToggleButton
+from epicsapps.areadetector import ImageCanvas, ImageSettingsPopup, IntegrationPlot, LiveToggle
+from epicsapps.areadetector.pv_panel import PVControlPanel
+from epicsapps.areadetector.theme import AppTheme, get_theme
+from epicsapps.areadetector.widgets import PlotToggleButton
 
 __all__ = ["ADViewerView"]
 

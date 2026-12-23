@@ -8,8 +8,8 @@ from epics import get_pv
 
 from wxutils import FlatLabel, FlatPanel
 
-from epicsapps.pva_adviewer.flat_pv_widgets import make_pv_widget
-from epicsapps.pva_adviewer.theme import AppTheme
+from epicsapps.areadetector.flat_pv_widgets import make_pv_widget
+from epicsapps.areadetector.theme import AppTheme
 
 __all__ = ["PVControlPanel"]
 

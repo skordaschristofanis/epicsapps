@@ -9,7 +9,7 @@ import wx
 import numpy as np
 from wxutils import FlatTextCtrl, FlatCombo, FlatButton, FlatPanel
 
-from epicsapps.pva_adviewer.theme import get_theme
+from epicsapps.areadetector.theme import get_theme
 
 __all__ = ["FlatPVFloat", "FlatPVTextCtrl", "FlatPVDisplay", "FlatPVEnumButtons", "make_pv_enum", "make_pv_display", "make_pv_widget"]
 

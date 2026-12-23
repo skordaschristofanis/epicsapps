@@ -13,10 +13,10 @@ import numpy as np
 import wx
 from wxutils import FlatMessageDialog
 
-from epicsapps.pva_adviewer.ad_viewer_model import ADViewerModel, FrameModel, StreamRatesModel
-from epicsapps.pva_adviewer.ad_viewer_view import ADViewerView
-from epicsapps.pva_adviewer.image_loader_model import ImageLoaderModel, _FABIO_SUFFIXES, _PIL_SUFFIXES
-from epicsapps.pva_adviewer.integration_model import HAS_PYFAI, IntegrationModel
+from epicsapps.areadetector.ad_viewer_model import ADViewerModel, FrameModel, StreamRatesModel
+from epicsapps.areadetector.ad_viewer_view import ADViewerView
+from epicsapps.areadetector.image_loader_model import ImageLoaderModel, _FABIO_SUFFIXES, _PIL_SUFFIXES
+from epicsapps.areadetector.integration_model import HAS_PYFAI, IntegrationModel
 
 __all__ = ["ADViewerController"]
 

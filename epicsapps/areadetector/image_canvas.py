@@ -11,7 +11,7 @@ from vispy import scene
 
 from wxmplot.image_canvas import BinMethod, ImageCanvas as _ImageCanvas
 
-from epicsapps.pva_adviewer.theme import get_theme
+from epicsapps.areadetector.theme import get_theme
 
 __all__ = ["ImageCanvas", "BinMethod"]
 

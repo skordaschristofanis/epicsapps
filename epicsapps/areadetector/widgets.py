@@ -8,7 +8,7 @@ from typing import Callable
 import wx
 from wxutils import FlatToggleButton, FlatMenuBar
 
-from epicsapps.pva_adviewer.theme import AppTheme, get_theme, register_darkdetect
+from epicsapps.areadetector.theme import AppTheme, get_theme, register_darkdetect
 
 __all__ = ["LiveToggle", "PlotToggleButton"]
 

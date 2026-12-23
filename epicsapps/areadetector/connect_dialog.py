@@ -9,7 +9,7 @@ from pathlib import Path
 import wx
 from wxutils import FlatButton, FlatRadioButton, FlatTextCtrl, FlatCombo, FlatPanel, FlatLabel
 
-from epicsapps.pva_adviewer.theme import AppTheme, get_theme
+from epicsapps.areadetector.theme import AppTheme, get_theme
 
 __all__ = ["PVAConnectDialog"]
 

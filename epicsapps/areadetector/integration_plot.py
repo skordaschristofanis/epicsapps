@@ -11,8 +11,8 @@ from vispy import scene
 from wxmplot import LinePlot
 from wxutils import draw_folder, FlatTextCtrl
 
-from epicsapps.pva_adviewer.theme import AppTheme, get_theme
-from epicsapps.pva_adviewer.widgets import LiveToggle, PlotToggleButton
+from epicsapps.areadetector.theme import AppTheme, get_theme
+from epicsapps.areadetector.widgets import LiveToggle, PlotToggleButton
 
 __all__ = ["IntegrationPlot"]
 

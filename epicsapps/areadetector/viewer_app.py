@@ -14,13 +14,13 @@ import wx
 from wxutils import ColorTheme, FlatMenuBar, FlatMessageDialog
 
 from epicsapps.utils import get_configfolder, read_recents_file, write_recents_file
-from epicsapps.pva_adviewer.ad_viewer_controller import ADViewerController
-from epicsapps.pva_adviewer.ad_viewer_model import ADViewerModel
-from epicsapps.pva_adviewer.ad_viewer_view import ADViewerView
-from epicsapps.pva_adviewer.connect_dialog import PVAConnectDialog
-from epicsapps.pva_adviewer.image_loader_model import ImageLoaderModel
-from epicsapps.pva_adviewer.pva_config import PVAConfig, CONFFILE, RECENT_PREFIXES_FILE, RECENT_CONFIGS_FILE
-from epicsapps.pva_adviewer.theme import AppTheme
+from epicsapps.areadetector.ad_viewer_controller import ADViewerController
+from epicsapps.areadetector.ad_viewer_model import ADViewerModel
+from epicsapps.areadetector.ad_viewer_view import ADViewerView
+from epicsapps.areadetector.connect_dialog import PVAConnectDialog
+from epicsapps.areadetector.image_loader_model import ImageLoaderModel
+from epicsapps.areadetector.pva_config import PVAConfig, CONFFILE, RECENT_PREFIXES_FILE, RECENT_CONFIGS_FILE
+from epicsapps.areadetector.theme import AppTheme
 
 __all__ = ["PVAViewerApp"]
 

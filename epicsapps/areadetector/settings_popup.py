@@ -9,7 +9,7 @@ import wx
 from wxmplot.colors import get_colormap_names
 from wxutils import FlatButton, FlatCheckBox, FlatTextCtrl, FlatCombo, FlatPanel, FlatLabel
 
-from epicsapps.pva_adviewer.theme import AppTheme, get_theme
+from epicsapps.areadetector.theme import AppTheme, get_theme
 
 __all__ = ["ImageSettingsPopup"]
 
