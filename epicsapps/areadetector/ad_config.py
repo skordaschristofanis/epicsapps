@@ -49,6 +49,21 @@ epics_controls:
  - ['Acquire Busy',   'cam1:AcquireBusy', true, pvtext, false, 250, 10]
  - ['Acquire Message', 'cam1:StatusMessage_RBV', true, pvtext, false, 250, 10]
 
+protocol: pva
+pva_suffix: 'Pva1:Image'
+ca_cam_suffix: 'cam1:'
+ca_image_suffix: 'image1:'
+pixel_size: 1.0
+flip_ud: false
+flip_lr: false
+poni_file: null
+show_integration_plot: true
+show_pv_controls: true
+show_acquire_controls: false
+control_width: 140
+control_fontsize: 12
+control_columns: 1
+
 """
 # enabled_plugins: [image1, Over1, Over2, Over3, Over4, ROI1, ROI2, JPEG1, TIFF1]
 

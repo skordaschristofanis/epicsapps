@@ -11,11 +11,11 @@ from wxutils import FlatButton, FlatRadioButton, FlatTextCtrl, FlatCombo, FlatPa
 
 from epicsapps.areadetector.theme import AppTheme, get_theme
 
-__all__ = ["PVAConnectDialog"]
+__all__ = ["ConnectResponse", "PVAConnectDialog"]
 
 _YAML_WILDCARD = "YAML files (*.yaml)|*.yaml|All files (*.*)|*.*"
 
-PVAConnectResponse = namedtuple("PVAConnectResponse", ("ok", "mode", "prefix", "config_file"))
+ConnectResponse = namedtuple("ConnectResponse", ("ok", "mode", "prefix", "config_file", "protocol"))
 
 
 def _lbl(parent: wx.Window, text: str, pt: int = 12) -> FlatLabel:
@@ -30,10 +30,12 @@ class PVAConnectDialog(wx.Dialog):
         parent=None,
         recent_prefixes: "list[str] | None" = None,
         recent_configs: "list[str] | None" = None,
+        default_protocol: str = "pva",
     ) -> None:
-        super().__init__(parent, title="Connect to PVA Viewer", style=wx.DEFAULT_DIALOG_STYLE)
+        super().__init__(parent, title="Connect to AD Viewer", style=wx.DEFAULT_DIALOG_STYLE)
 
         self._mode = "prefix"
+        self._protocol = default_protocol
         self._recent_prefixes = [p for p in (recent_prefixes or []) if p]
         self._recent_configs = [c for c in (recent_configs or []) if Path(c).exists()]
 
@@ -52,6 +54,17 @@ class PVAConnectDialog(wx.Dialog):
         mode_row.Add(_lbl(panel, "Detector Prefix"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 20)
         mode_row.Add(self._rb_file, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
         mode_row.Add(_lbl(panel, "Config File"), 0, wx.ALIGN_CENTER_VERTICAL)
+
+        self._rb_pva = FlatRadioButton(panel, value=(default_protocol == "pva"))
+        self._rb_ca = FlatRadioButton(panel, value=(default_protocol == "ca"))
+        self._rb_pva.SetAction(lambda: self._set_protocol("pva"))
+        self._rb_ca.SetAction(lambda: self._set_protocol("ca"))
+
+        proto_row = wx.BoxSizer(wx.HORIZONTAL)
+        proto_row.Add(self._rb_pva, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        proto_row.Add(_lbl(panel, "pvAccess (PVA)"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 20)
+        proto_row.Add(self._rb_ca, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        proto_row.Add(_lbl(panel, "Channel Access (CA)"), 0, wx.ALIGN_CENTER_VERTICAL)
 
         self._prefix_panel = FlatPanel(panel)
 
@@ -125,6 +138,8 @@ class PVAConnectDialog(wx.Dialog):
         btn_row.Add(cancel_btn, 0)
 
         main_sizer = wx.BoxSizer(wx.VERTICAL)
+        main_sizer.Add(proto_row, 0, wx.ALL, 12)
+        main_sizer.Add(wx.StaticLine(panel), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
         main_sizer.Add(mode_row, 0, wx.ALL, 12)
         main_sizer.Add(wx.StaticLine(panel), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
         main_sizer.Add(self._prefix_panel, 0, wx.EXPAND | wx.ALL, 12)
@@ -138,6 +153,11 @@ class PVAConnectDialog(wx.Dialog):
         self.SetSizer(outer)
         self.Fit()
         self.SetMinSize(self.GetSize())
+
+    def _set_protocol(self, protocol: str) -> None:
+        self._protocol = protocol
+        self._rb_pva.SetValue(protocol == "pva")
+        self._rb_ca.SetValue(protocol == "ca")
 
     def _set_mode(self, mode: str) -> None:
         self._mode = mode
@@ -160,13 +180,13 @@ class PVAConnectDialog(wx.Dialog):
                 self._conf_ctrl.SetValue(dlg.GetPath())
                 self._set_mode("conffile")
 
-    def get_response(self) -> PVAConnectResponse:
+    def get_response(self) -> ConnectResponse:
         self.CentreOnScreen()
         ok = self.ShowModal() == wx.ID_OK
         prefix = self._prefix_ctrl.GetValue().strip()
         config_file = self._conf_ctrl.GetValue().strip()
         self.Destroy()
         if not ok:
-            return PVAConnectResponse(ok=False, mode="prefix", prefix="", config_file="")
-        return PVAConnectResponse(ok=True, mode=self._mode, prefix=prefix, config_file=config_file)
+            return ConnectResponse(ok=False, mode="prefix", prefix="", config_file="", protocol=self._protocol)
+        return ConnectResponse(ok=True, mode=self._mode, prefix=prefix, config_file=config_file, protocol=self._protocol)
 
